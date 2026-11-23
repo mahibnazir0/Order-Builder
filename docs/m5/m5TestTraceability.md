@@ -948,3 +948,19 @@ item 4 comparator test checks both limits against the ED-21 group rotation.
 | PC-5 | U-RS-05 "unless Tom confirms 99 is real" | Historical question, not among the five pending items | Keep as data dependency; keep rejecting > 11 | None |
 | PC-6 | RD-07 reserved counts for 2028 -> 2190 | Not yet measured | Read from placeholder file in WP10 | None |
 
+
+## 13. November acceptance re-review
+
+The combined delivery includes Saif's accepted M4 multi-truck loading correction.
+The integrated selector test checks four stacks on two 10,000 lb trucks with
+M5 enabled. M4 handles this two-reservation lane. The M5 packing methods still
+use the existing single-truck search path.
+
+The linked-date replay dispatches 41 trucks against the dated reservations of
+21 and 20. The historical figure of 38 is the comparison plan. The dated
+reservations are the limits that govern the replay.
+
+For each clean build, the evidence status report lists every partial, blocked,
+not-run and deferred variant by ID and reason. Review that inventory alongside
+the acceptance result. The twelve single-truck M4 exactness cases remain a
+separate manual review. A reported ceiling bounds a possible shortfall.

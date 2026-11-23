@@ -1092,7 +1092,8 @@ TEST_CASE("X-PAT-13/twoAcross100: two fixed 50.00 in widths make a 100.00 in row
     CHECK(5001 + 5000 > kWidth);
 
     const M5LaneDateInput exact = laneWith({unitOf("w0", "A", 50.00, 40, 80, 100), unitOf("w1", "A", 50.00, 40, 80, 100)}, 1);
-    const ob::FloorRow* pair = rowOfKind(ob::candidateRows(floorsOf(exact), {0, 1}, trailer, fixed.floor), ob::FloorPatternKind::WideWide);
+    const auto exactRows = ob::candidateRows(floorsOf(exact), {0, 1}, trailer, fixed.floor);
+    const ob::FloorRow* pair = rowOfKind(exactRows, ob::FloorPatternKind::WideWide);
     REQUIRE(pair != nullptr);
     CHECK(hundredthsRoundedUp(pair->widthIn) == 10000);
     const PhysicalCheck together = checkTruck(exact, {0, 1}, kDefaultTrailer, fixed);
@@ -1102,7 +1103,8 @@ TEST_CASE("X-PAT-13/twoAcross100: two fixed 50.00 in widths make a 100.00 in row
     CHECK(m5LayoutChecker::witnessProblems(together.layout, floorsOf(exact), 630, 100, 108, fixed.floor).empty());
 
     const M5LaneDateInput wider = laneWith({unitOf("w0", "A", 50.01, 40, 80, 100), unitOf("w1", "A", 50.00, 40, 80, 100)}, 1);
-    const ob::FloorRow* widened = rowOfKind(ob::candidateRows(floorsOf(wider), {0, 1}, trailer, fixed.floor), ob::FloorPatternKind::WideWide);
+    const auto widerRows = ob::candidateRows(floorsOf(wider), {0, 1}, trailer, fixed.floor);
+    const ob::FloorRow* widened = rowOfKind(widerRows, ob::FloorPatternKind::WideWide);
     REQUIRE(widened != nullptr);
     CHECK(hundredthsRoundedUp(widened->widthIn) == 10001);
     // The declared row fails, but the floor does not: each stack takes a row of its own.

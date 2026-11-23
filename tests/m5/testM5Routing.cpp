@@ -99,6 +99,27 @@ ProductRecord product(const string& id, int casesUnitLoad, const string& pallet 
 
 }  // namespace
 
+TEST_CASE("M5 delivery: Tom's two-truck lane ships four stacks through the integrated selector" * doctest::test_suite("m5")) {
+    vector<SelectionItem> goods;
+    for (size_t i = 0; i < 5; ++i) {
+        goods.push_back(item(0, i, i < 2 ? 2000.0 : 8000.0, 0, 300.0, 100.0));
+    }
+    Day day = dayOf({group("2027")}, goods.size(), goods, {reserved("2027", 2)});
+    day.run.trailer.weightLimitLb = 10000.0;
+    day.classification = classifyLanes(day.run, day.book, day.items, kRouting);
+
+    const SelectionPlan selection = plan(day, withPlanner());
+    REQUIRE(selection.routes.size() == 1);
+    CHECK(selection.routes.front().methodUsed == PackingMethod::Knapsack);
+    REQUIRE(selection.trucks.size() == 2);
+    for (const PlannedTruck& truck : selection.trucks) {
+        CHECK(truck.items.size() == 2);
+        CHECK(truck.weightLb == doctest::Approx(10000.0));
+    }
+    CHECK(selection.leftOver.size() == 1);
+    CHECK(accountedOnce(selection, day.items.items.size()));
+}
+
 TEST_CASE("U-RT-03/synthetic: the threshold comes from the params file; at T = 50, 21 reserved stays in M4 and 51 goes to M5" * doctest::test_suite("m5")) {
     // The shipped params file, with only selection.m5Threshold changed, read by the real loader.
     nlohmann::json params;

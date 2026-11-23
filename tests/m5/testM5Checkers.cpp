@@ -15,7 +15,7 @@ using m5LayoutChecker::witnessProblems;
 
 namespace {
 
-ob::FloorItem stack(double longSideIn, double shortSideIn, double heightIn = 50.0) {
+ob::FloorItem makeStack(double longSideIn, double shortSideIn, double heightIn = 50.0) {
     ob::FloorItem item;
     item.longSideIn = longSideIn;
     item.shortSideIn = shortSideIn;
@@ -51,7 +51,7 @@ TEST_CASE("m5LayoutChecker: rows side by side, three across and a pinwheel fit t
 }
 
 TEST_CASE("m5LayoutChecker: a valid witness passes, and every defect is named" * doctest::test_suite("m5")) {
-    const vector<ob::FloorItem> items{stack(48, 40), stack(48, 40), stack(48, 40)};
+    const vector<ob::FloorItem> items{makeStack(48, 40), makeStack(48, 40), makeStack(48, 40)};
     ob::FloorLayout witness;
     witness.rows = {row({0, 1}, 40), row({2}, 40)};
     CHECK(witnessProblems(witness, items, 630, 100, 108, turning(true)).empty());
@@ -77,7 +77,7 @@ TEST_CASE("m5LayoutChecker: a valid witness passes, and every defect is named" *
 }
 
 TEST_CASE("m5LayoutChecker: turning is used only where the settings allow it" * doctest::test_suite("m5")) {
-    const vector<ob::FloorItem> items{stack(48, 40), stack(48, 40)};
+    const vector<ob::FloorItem> items{makeStack(48, 40), makeStack(48, 40)};
     ob::FloorLayout witness;
     witness.rows = {row({0, 1}, 48)};
     // 90 in across takes two stacks short side across (80 in), not long side across (96 in).
