@@ -93,7 +93,7 @@ filesystem::path recordPathOf(const string& compilerKey) { return filesystem::pa
 TEST_CASE("m5CompilerKey: every CMake compiler id the matrix builds with maps to a required compiler" * doctest::test_suite("m5")) {
     set<string> requiredKeys;
     for (const RequiredCompiler& required : requiredCompilers()) requiredKeys.insert(required.key);
-    for (const string& cmakeCompiler : {"MSVC 19.44.35211.0", "GNU 13.2.0", "Clang 18.1.3", "AppleClang 21.0.0.21000101"}) {
+    for (const char* cmakeCompiler : {"MSVC 19.44.35211.0", "GNU 13.2.0", "Clang 18.1.3", "AppleClang 21.0.0.21000101"}) {
         INFO(cmakeCompiler);
         CHECK(requiredKeys.count(compilerKeyOf(cmakeCompiler)) == 1);
     }
