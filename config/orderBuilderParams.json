@@ -39,5 +39,27 @@
     "fillMissesPerTruck": 10,
     "weightSpreadRoundsPerTruck": 4,
     "reportDetail": "Standard"
+  },
+  "m5": {
+    "enabled": true,
+    "profileId": "customer2-production",
+    "profileRevision": 1,
+    "routing": { "countMode": "reservedTrucks", "scope": "perLaneShipDate" },
+    "trailerTypes": [
+      { "equipment": "53F", "lengthIn": 630, "widthIn": 100, "heightIn": 108,
+        "doorClearanceIn": 0, "payloadLb": 45000, "maxUnitLoads": 64 },
+      { "equipment": "40STD", "lengthMm": 12032, "widthMm": 2350, "heightIn": 106,
+        "doorClearanceIn": 0, "payloadLb": 45000, "maxUnitLoads": null }
+    ],
+    "secondsPerLoad": 1,
+    "fullness": { "weightFullPercent": 98, "rearInchLimit": 14 },
+    "methodPolicy": "SequentialAThenB",
+    "methodAShare": 0.6,
+    "blockSize": 19,
+    "scarcityWindow": 2,
+    "gapTrucks": 1,
+    "canGoFill": true,
+    "repair": { "maxRounds": 8, "maxMovesPerTruck": 64 },
+    "penaltyPerUnusedTruck": 200
   }
 }

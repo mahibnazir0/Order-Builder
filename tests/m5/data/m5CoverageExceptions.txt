@@ -1,0 +1,5 @@
+# v12 manifest test IDs (docs/m5/m5TestManifest.json) with no M5 TEST_CASE naming them yet, one per line:
+# ID|status|reason. NOT_RUN: planned, with the pull request that adds it. BLOCKED: a named prerequisite is
+# missing. EXTERNAL: covered by the ctest entry named. None of these is ever a pass; variant results come
+# only from evidence records.
+U-PF-04|EXTERNAL|ctest m4BenchmarkThreadsSuccess runs the M4 thread test under --success (PR-13)
