@@ -1261,8 +1261,8 @@ TEST_CASE("X-PAT-19/threeAcrossM4Cutoff: M4 forms three-across while the three s
         const M5LaneDateInput input = laneWith({unitOf("t0", "A", 40, step.sideIn, 80, 100), unitOf("t1", "A", 40, step.sideIn, 80, 100),
                                                 unitOf("t2", "A", 40, step.sideIn, 80, 100)},
                                                1);
-        const ob::FloorRow* three =
-            rowOfKind(ob::candidateRows(floorsOf(input), {0, 1, 2}, trailer, fixed.floor), ob::FloorPatternKind::ThreeAcross);
+        const auto threeRows = ob::candidateRows(floorsOf(input), {0, 1, 2}, trailer, fixed.floor);
+        const ob::FloorRow* three = rowOfKind(threeRows, ob::FloorPatternKind::ThreeAcross);
         REQUIRE(three != nullptr);
         CHECK(hundredthsRoundedUp(three->widthIn) == step.sumHundredths);
 
