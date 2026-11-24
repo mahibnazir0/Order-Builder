@@ -72,6 +72,8 @@ const set<string>& primaryCompilerOnly() {
 string compilerKeyOf(const string& compiler) {
     string key = compiler.substr(0, compiler.find(' '));
     transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
+    // CMake names Apple's Clang "AppleClang"; the matrix has one Clang slot, so it fills that slot.
+    if (key == "appleclang") return "clang";
     return key;
 }
 
@@ -87,6 +89,21 @@ bool hasWord(const vector<string>& words, const string& word) { return find(word
 filesystem::path recordPathOf(const string& compilerKey) { return filesystem::path(kMatrixDir) / (compilerKey + ".json"); }
 
 }  // namespace
+
+TEST_CASE("m5CompilerKey: every CMake compiler id the matrix builds with maps to a required compiler" * doctest::test_suite("m5")) {
+    set<string> requiredKeys;
+    for (const RequiredCompiler& required : requiredCompilers()) requiredKeys.insert(required.key);
+    for (const string& cmakeCompiler : {"MSVC 19.44.35211.0", "GNU 13.2.0", "Clang 18.1.3", "AppleClang 21.0.0.21000101"}) {
+        INFO(cmakeCompiler);
+        CHECK(requiredKeys.count(compilerKeyOf(cmakeCompiler)) == 1);
+    }
+}
+
+TEST_CASE("m5CompilerKey: this build's own compiler maps to a required compiler" * doctest::test_suite("m5")) {
+    if (!kMatrixConfigured) return;
+    const string thisKey = compilerKeyOf(kCompiler);
+    CHECK(any_of(requiredCompilers().begin(), requiredCompilers().end(), [&](const RequiredCompiler& required) { return required.key == thisKey; }));
+}
 
 TEST_CASE("m5CompilerRecord: this build writes its compiler record for the cross-compiler gate" * doctest::test_suite("m5")) {
     if (!kMatrixConfigured) {
