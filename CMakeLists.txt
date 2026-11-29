@@ -262,3 +262,36 @@ set_tests_properties(m5CrossCompiler PROPERTIES DEPENDS "m5EvidenceStatus")
 add_test(NAME m5Acceptance COMMAND ob_tests "-tc=m5Acceptance*" --no-skip
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(m5Acceptance PROPERTIES DEPENDS "m5CrossCompiler")
+
+# ---------------------------------------------------------------------------
+# M6. The core and geometry libraries link nothing from ob_core, so the layout validator (slice 2)
+# can be shown to link the core alone. M6 tests run in their own executable: a shared binary would
+# let the m6 suite filter hide M6 cases from m5Core while the unfiltered ob_tests entry ran them.
+# ---------------------------------------------------------------------------
+add_library(ob_m6_core STATIC
+  src/m6Units/m6Units.cpp
+  src/m6Boundary/m6Boundary.cpp
+  src/m6Diagnostics/m6Diagnostics.cpp
+)
+target_include_directories(ob_m6_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(ob_m6_core PRIVATE ob_warnings)
+
+add_library(ob_m6_geometry STATIC
+  src/m6Footprint/m6Footprint.cpp
+  src/m6RowEnumerator/m6RowEnumerator.cpp
+)
+target_link_libraries(ob_m6_geometry PUBLIC ob_m6_core PRIVATE ob_warnings)
+
+add_executable(ob_m6_tests
+  tests/m6/m6TestMain.cpp
+  tests/m6/testM6Units.cpp
+  tests/m6/testM6Boundary.cpp
+  tests/m6/testM6Diagnostics.cpp
+  tests/m6/testM6Footprint.cpp
+  tests/m6/testM6RowEnumerator.cpp
+)
+target_include_directories(ob_m6_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+                                               ${CMAKE_CURRENT_SOURCE_DIR}/tests/m6/support)
+target_link_libraries(ob_m6_tests PRIVATE ob_m6_geometry ob_m6_core ob_warnings Threads::Threads)
+add_test(NAME m6Core COMMAND ob_m6_tests -ts=m6
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
