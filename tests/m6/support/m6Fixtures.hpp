@@ -5,6 +5,7 @@
 #include "m6FloorChecker.hpp"
 #include "m6Footprint.hpp"
 #include "m6LayoutValidator.hpp"
+#include "m6RunOrchestrator.hpp"
 #include "m6Units.hpp"
 
 #include <cstddef>
@@ -125,5 +126,49 @@ inline const std::vector<Source7D>& sources7D() {
 }
 
 inline ob::m6::ExactQty cases(const char* text) { return *ob::m6::ExactQty::parse(text).value; }
+
+// Every UFX-7D truck holds exactly 10 unit loads, by payload (10 x 210 lb) and by the cap; the
+// 240 x 100 in floor takes them as five rows of two.
+inline ob::m6::TrailerProfile profile7D() {
+    return ob::m6::TrailerProfile{"UFX-7D", ob::m6::Hundredths(24000), ob::m6::Hundredths(10000), ob::m6::Hundredths(11000),
+                                  ob::m6::Hundredths(210000), std::int64_t{1000}, {}};
+}
+
+inline ob::m6::UnitLoadModel model7D() {
+    return ob::m6::UnitLoadModel{true, 10, ob::m6::Hundredths(2000), ob::m6::Hundredths(1000), "TLD",
+                                 ob::m6::Hundredths(4800), ob::m6::Hundredths(4000), ob::m6::Hundredths(5000)};
+}
+
+inline ob::m6::PlannedSlot slot7D(const std::string& laneId, int dayOffset) {
+    const ob::m6::CalendarDate date = ob::m6::addDays(day7D, dayOffset);
+    const ob::m6::Slot slot{ob::m6::contentId({"slot", laneId, ob::m6::isoText(date), "0"}), laneId, date, 0, "53F", false, 0};
+    return ob::m6::PlannedSlot{slot, profile7D(), ob::m6::capabilityFingerprint(profile7D())};
+}
+
+inline std::vector<ob::m6::PlanSource> planSources7D() {
+    std::vector<ob::m6::PlanSource> sources;
+    for (const Source7D& source : sources7D()) {
+        sources.push_back(ob::m6::PlanSource{source.sourceRowId, source.laneId, "CS", cases(source.casesText),
+                                             ob::m6::addDays(day7D, source.availableOffset), ob::m6::addDays(day7D, source.dueOffset),
+                                             model7D(), {"G-" + source.laneId, "B1", "SITE-1"}, false, {}});
+    }
+    return sources;
+}
+
+// Holiday variant: one slot each on L1 D, L2 D+1, L3 D+2 and L1 D+3.
+inline ob::m6::RunInputs holiday7D() {
+    return ob::m6::RunInputs{planSources7D(), {slot7D("L1", 0), slot7D("L2", 1), slot7D("L3", 2), slot7D("L1", 3)}, "UNMAPPED"};
+}
+
+// Ordinary variant: one slot on L1 D.
+inline ob::m6::RunInputs ordinary7D() { return ob::m6::RunInputs{planSources7D(), {slot7D("L1", 0)}, "UNMAPPED"}; }
+
+inline ob::m6::RunConfig config7D(std::size_t workers = 1) {
+    ob::m6::RunConfig config;
+    config.runId = "run-1";
+    config.snapshotFingerprint = "snapshot-7D";
+    config.workers = workers;
+    return config;
+}
 
 }  // namespace m6Fixtures

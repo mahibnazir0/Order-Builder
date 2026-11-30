@@ -307,6 +307,12 @@ add_library(ob_m6 STATIC
   src/m6HandlingUnits/m6HandlingUnits.cpp
   src/m6Stacks/m6Stacks.cpp
   src/m6Equipment/m6Equipment.cpp
+  src/m6ServiceClass/m6ServiceClass.cpp
+  src/m6Filler/m6Filler.cpp
+  src/m6Segregation/m6Segregation.cpp
+  src/m6LaneDatePlanner/m6LaneDatePlanner.cpp
+  src/m6RunOrchestrator/m6RunOrchestrator.cpp
+  src/m6Invalidation/m6Invalidation.cpp
 )
 target_include_directories(ob_m6 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 target_link_libraries(ob_m6 PUBLIC ob_m6_geometry ob_core PRIVATE ob_warnings)
@@ -334,6 +340,7 @@ add_executable(ob_m6_tests
   tests/m6/testM6Calendar.cpp
   tests/m6/testM6Cargo.cpp
   tests/m6/testM6Equipment.cpp
+  tests/m6/testM6Planning.cpp
 )
 target_include_directories(ob_m6_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party
                                                ${CMAKE_CURRENT_SOURCE_DIR}/tests/m6/support

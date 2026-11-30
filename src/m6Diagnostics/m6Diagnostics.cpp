@@ -72,6 +72,8 @@ const vector<CodeSpec> registry = {
      true},
     {MessageCode::X_LEGACY_ROW_EXCLUDED, "X_LEGACY_ROW_EXCLUDED", error, false, false, true,
      "row quarantined with the M5 validator's reason", true},
+    {MessageCode::X_REPLAN_LIMIT_REACHED, "X_REPLAN_LIMIT_REACHED", error, true, true, false,
+     "lane-date left unplanned after the bounded replans", true},
 };
 
 auto dateKey(const optional<CalendarDate>& date) {

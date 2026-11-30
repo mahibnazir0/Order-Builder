@@ -39,7 +39,9 @@ Parsed<HandlingUnitsResult> buildHandlingUnits(const HandlingUnitSource& source,
     const auto constituent = [&](const ExactQty& quantity) {
         return Constituent{source.sourceRowId, source.nativeUom, quantity, source.available, source.due, source.serviceClass, source.reason};
     };
-    const auto unitId = [&](size_t index) { return contentId({"hu", source.sourceRowId, source.nativeUom, to_string(index)}); };
+    const auto unitId = [&](size_t index) {
+        return contentId({"hu", source.sourceRowId, source.nativeUom, to_string(index), source.unitIdScope});
+    };
 
     HandlingUnitsResult result;
     if (!model.formKnown) {

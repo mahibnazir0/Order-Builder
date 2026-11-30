@@ -40,6 +40,7 @@ struct HandlingUnitSource {
     CalendarDate due;
     ServiceClass serviceClass;
     HoldReason reason;
+    std::string unitIdScope = "";  // e.g. the lane-date, so units built for two departures get distinct IDs
 };
 
 struct HandlingUnitsResult {

@@ -1,0 +1,633 @@
+// MOD-60 to MOD-64 and MOD-71: service class, filler, segregation, the lane-date planner, the run
+// orchestrator and invalidation, on UFX-7D and small synthetic lane-dates.
+#include "doctest.h"
+#include "m6Filler.hpp"
+#include "m6Fixtures.hpp"
+#include "m6Invalidation.hpp"
+#include "m6LaneDatePlanner.hpp"
+#include "m6RunOrchestrator.hpp"
+#include "m6Segregation.hpp"
+#include "m6ServiceClass.hpp"
+
+#include <algorithm>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace std;
+using namespace ob::m6;
+using m6Fixtures::cases;
+
+namespace {
+
+const CalendarDate friday = m6Fixtures::day7D;
+CalendarDate plusDays(int days) { return addDays(friday, days); }
+
+RunResult runOf(const RunInputs& inputs, const RunConfig& config = m6Fixtures::config7D()) {
+    Parsed<RunResult> result = runPlan(inputs, config);
+    REQUIRE_MESSAGE(result.ok(), (result.error ? result.error->reason : ""));
+    return std::move(*result.value);
+}
+
+const LaneDateOutcome* outcomeOf(const RunResult& result, const string& lane, int dayOffset) {
+    for (const LaneDateOutcome& outcome : result.laneDates) {
+        if (outcome.laneDate.first == lane && outcome.laneDate.second == plusDays(dayOffset)) return &outcome;
+    }
+    return nullptr;
+}
+
+// Unit loads per source on one candidate, at 10 CS each.
+map<string, long long> unitLoadsBySource(const RunResult& result, const CandidateKey& key) {
+    map<string, long long> loads;
+    for (const HandlingUnitRecord& unit : result.store.find(key)->content().handlingUnits) {
+        for (const Constituent& part : unit.constituents) loads[part.sourceRowId] += part.quantity.digits() / 10;
+    }
+    return loads;
+}
+
+map<string, long long> loadsOn(const RunResult& result, const string& lane, int dayOffset) {
+    const LaneDateOutcome* outcome = outcomeOf(result, lane, dayOffset);
+    REQUIRE(outcome != nullptr);
+    REQUIRE(outcome->candidates.size() == 1);
+    return unitLoadsBySource(result, outcome->candidates.front());
+}
+
+const NotHeld* notHeldOf(const RunResult& result, const string& sourceRowId) {
+    for (const NotHeld& entry : result.notHeld) {
+        if (entry.sourceRowId == sourceRowId) return &entry;
+    }
+    return nullptr;
+}
+
+size_t countOf(const vector<Message>& messages, MessageCode code) {
+    return static_cast<size_t>(count_if(messages.begin(), messages.end(), [&](const Message& message) { return message.code == code; }));
+}
+
+// Everything a run decided, as text, for comparing runs.
+string summaryOf(const RunResult& result) {
+    ostringstream text;
+    for (const LaneDateOutcome& outcome : result.laneDates) {
+        text << outcome.laneDate.first << ' ' << isoText(outcome.laneDate.second) << ':';
+        for (const CandidateKey& key : outcome.candidates) {
+            text << ' ' << key.candidateId << '/' << key.revision;
+            for (const HandlingUnitRecord& unit : result.store.find(key)->content().handlingUnits) text << ' ' << unit.huId;
+        }
+        text << '\n';
+    }
+    for (const auto& [key, entry] : result.ledger.entries()) text << key.sourceRowId << ' ' << entry.unheld.canonicalText() << '\n';
+    for (const Message& message : result.messages) text << codeSpec(message.code).name << ' ' << message.lane << '\n';
+    return text.str();
+}
+
+// One lane-date with identical 48 x 40 units, on the UFX-7D truck unless a profile is given.
+PlanUnit unitOf(const string& id, ServiceClass serviceClass, int64_t gross = 21000, const string& group = "G1",
+                const string& building = "B1", int64_t length = 4800, int64_t width = 4000) {
+    HandlingUnitRecord unit{id, CargoForm::WholeUnitLoad,
+                            {{id + "-src", "CS", cases("10"), friday, serviceClass == ServiceClass::MustGo ? friday : plusDays(3), serviceClass,
+                              serviceClass == ServiceClass::MustGo ? HoldReason::Due : HoldReason::EarlyFiller}},
+                            Hundredths(length), Hundredths(width), Hundredths(5000), Hundredths(gross), Hundredths(1000), 1};
+    return PlanUnit{unit, {group, building, "SITE-1"}, false, 100};
+}
+
+LaneDateRequest requestOf(vector<PlanUnit> units, size_t slots = 1, const TrailerProfile& profile = m6Fixtures::profile7D()) {
+    LaneDateRequest request{"L1", friday, {}, BindingMeasure::Cube, std::move(units), {}, {}};
+    for (size_t index = 0; index < slots; ++index) {
+        PlannedSlot slot = m6Fixtures::slot7D("L1", 0);
+        slot.slot.position = static_cast<int64_t>(index);
+        slot.slot.slotId += "-" + to_string(index);
+        slot.profile = profile;
+        request.slots.push_back(slot);
+    }
+    return request;
+}
+
+vector<PlanUnit> unitsOf(const string& prefix, size_t count, ServiceClass serviceClass, int64_t gross = 21000, const string& group = "G1",
+                         const string& building = "B1") {
+    vector<PlanUnit> units;
+    for (size_t index = 0; index < count; ++index) {
+        units.push_back(unitOf(prefix + (index < 10 ? "0" : "") + to_string(index), serviceClass, gross, group, building));
+    }
+    return units;
+}
+
+}  // namespace
+
+TEST_SUITE("m6") {
+
+TEST_CASE("UT-60-01: A-001 due Friday is required for Friday") { CHECK(serviceClassFor(friday, friday) == ServiceClass::MustGo); }
+
+TEST_CASE("UT-60-02: F-002 due Monday can only be filler on Friday") { CHECK(serviceClassFor(plusDays(3), friday) == ServiceClass::CanGo); }
+
+TEST_CASE("UT-60-03: F-002 is required on its own due Monday") { CHECK(serviceClassFor(plusDays(3), plusDays(3)) == ServiceClass::MustGo); }
+
+TEST_CASE("UT-60-04: filler removed from Friday goes back to the ledger and is required on Monday") {
+    RunResult result = runOf(m6Fixtures::ordinary7D());
+    const CandidateKey fridayL1 = outcomeOf(result, "L1", 0)->candidates.front();
+    REQUIRE(result.ledger.entry({"F-002", "CS"})->unheld == cases("40"));
+    invalidate(result.store, result.ledger, fridayL1, "repair");
+    CHECK(result.ledger.entry({"F-002", "CS"})->unheld == cases("60"));
+    CHECK(serviceClassFor(plusDays(3), plusDays(3)) == ServiceClass::MustGo);
+}
+
+TEST_CASE("UT-60-05: a row overdue at the first departure is required on it") {
+    CHECK(serviceClassFor(plusDays(-2), friday) == ServiceClass::MustGo);
+}
+
+TEST_CASE("UT-60-06: service class from the new feed" * doctest::skip() * doctest::description("SKIP: blocked by A1 - Importance/Status mapping not approved")) {
+    FAIL("blocked by A1 - Importance/Status mapping not approved");
+}
+
+TEST_CASE("UT-61-01: F-002 is eligible filler on Friday, recorded with its Monday due date and EARLY_FILLER") {
+    CHECK(fillerVerdict({"L1", friday, plusDays(3), true, true}, "L1", friday, 10) == FillerVerdict::Eligible);
+    const RunResult result = runOf(m6Fixtures::holiday7D());
+    const CandidateKey key = outcomeOf(result, "L1", 0)->candidates.front();
+    size_t filler = 0;
+    for (const HandlingUnitRecord& unit : result.store.find(key)->content().handlingUnits) {
+        const Constituent& part = unit.constituents.front();
+        if (part.sourceRowId != "F-002") continue;
+        ++filler;
+        CHECK(part.originalDue == plusDays(3));
+        CHECK(part.reason == HoldReason::EarlyFiller);
+        CHECK(part.serviceClass == ServiceClass::CanGo);
+        CHECK(unit.cargoForm == CargoForm::WholeUnitLoad);
+    }
+    CHECK(filler == 2);
+    CHECK(result.store.find(key)->content().departureDate == friday);
+}
+
+TEST_CASE("UT-61-02: filler from another lane is not eligible") {
+    CHECK(fillerVerdict({"L1", friday, plusDays(3), true, true}, "L2", plusDays(1), 10) == FillerVerdict::WrongLane);
+}
+
+TEST_CASE("UT-61-03: G-004, available Tuesday, is not filler on Monday and raises W_FUTURE_UNAVAILABLE") {
+    CHECK(fillerVerdict({"L1", plusDays(4), plusDays(5), true, true}, "L1", plusDays(3), 10) == FillerVerdict::NotYetAvailable);
+    const RunResult result = runOf(m6Fixtures::holiday7D());
+    bool raisedForG = false;
+    for (const Message& message : result.messages) {
+        raisedForG = raisedForG || (message.code == MessageCode::W_FUTURE_UNAVAILABLE && message.sourceRows == vector<string>{"G-004"});
+    }
+    CHECK(raisedForG);
+}
+
+TEST_CASE("UT-61-04: H-005 is not held, reason not yet available") {
+    const RunResult result = runOf(m6Fixtures::holiday7D());
+    REQUIRE(notHeldOf(result, "H-005") != nullptr);
+    CHECK(notHeldOf(result, "H-005")->reason == "NOT_YET_AVAILABLE");
+    CHECK(notHeldOf(result, "H-005")->quantity == cases("30"));
+}
+
+TEST_CASE("UT-61-05: due exactly 10 days after the departure is inside a 10-day limit") {
+    CHECK(fillerVerdict({"L1", friday, plusDays(10), true, true}, "L1", friday, 10) == FillerVerdict::Eligible);
+}
+
+TEST_CASE("UT-61-06: due 11 days after the departure is outside a 10-day limit") {
+    CHECK(fillerVerdict({"L1", friday, plusDays(11), true, true}, "L1", friday, 10) == FillerVerdict::OutsidePullForward);
+}
+
+TEST_CASE("UT-61-07: filler segregation forbids is not eligible, and the planner raises W_SEGREGATION") {
+    CHECK(fillerVerdict({"L1", friday, plusDays(3), false, true}, "L1", friday, 10) == FillerVerdict::Segregation);
+    vector<PlanUnit> units = unitsOf("A", 2, ServiceClass::MustGo);
+    units.push_back(unitOf("X", ServiceClass::CanGo, 21000, "G2", "B2"));
+    const LaneDatePlan plan = planLaneDate(requestOf(units));
+    REQUIRE(plan.trucks.size() == 1);
+    CHECK(plan.trucks[0].unitIndices.size() == 2);
+    CHECK(plan.trucks[0].fullness == FullnessLabel::RuleLimited);
+    CHECK(countOf(plan.messages, MessageCode::W_SEGREGATION) == 1);
+}
+
+TEST_CASE("UT-61-08: filler with nothing unheld is not eligible") {
+    CHECK(fillerVerdict({"L1", friday, plusDays(3), true, false}, "L1", friday, 10) == FillerVerdict::NothingUnheld);
+}
+
+TEST_CASE("UT-61-09: required units go first: 8 A, then 2 F, never F before A") {
+    const RunResult result = runOf(m6Fixtures::holiday7D());
+    const vector<HandlingUnitRecord>& units = result.store.find(outcomeOf(result, "L1", 0)->candidates.front())->content().handlingUnits;
+    REQUIRE(units.size() == 10);
+    for (size_t index = 0; index < units.size(); ++index) {
+        CHECK(units[index].constituents.front().sourceRowId == (index < 8 ? "A-001" : "F-002"));
+    }
+}
+
+TEST_CASE("UT-61-10: the pull-forward window, not the seven displayed dates, decides filler") {
+    CHECK(fillerVerdict({"L1", friday, plusDays(5), true, true}, "L1", friday, 3) == FillerVerdict::OutsidePullForward);
+}
+
+TEST_CASE("UT-61-11: in legacy mode availability on the departure date counts, as in M5") {
+    CHECK(fillerVerdict({"L1", plusDays(1), plusDays(3), true, true}, "L1", plusDays(1), 10) == FillerVerdict::Eligible);
+    CHECK(fillerVerdict({"L1", plusDays(2), plusDays(3), true, true}, "L1", plusDays(1), 10) == FillerVerdict::NotYetAvailable);
+}
+
+TEST_CASE("UT-61-12: a per-lane pull-forward window" * doctest::skip() * doctest::description("SKIP: blocked by A2 - per-lane limit not approved")) {
+    FAIL("blocked by A2 - per-lane limit not approved");
+}
+
+TEST_CASE("UT-62-01: separate buildings never share a truck") {
+    CHECK(canShareTruck({"G2", "B2", "SITE-2"}, {{"G1", "B1", "SITE-1"}}, {}, 0, false) == MixVerdict::SeparateBuildings);
+    vector<PlanUnit> units = unitsOf("A", 2, ServiceClass::MustGo);
+    units.push_back(unitOf("Z", ServiceClass::MustGo, 21000, "G2", "B2"));
+    units.back().group.site = "SITE-2";
+    const LaneDatePlan plan = planLaneDate(requestOf(units, 2));
+    REQUIRE(plan.trucks.size() == 2);
+    CHECK(plan.trucks[0].unitIndices.size() == 2);
+    CHECK(plan.trucks[1].unitIndices == vector<size_t>{2});
+}
+
+TEST_CASE("UT-62-02 UT-62-07: a do-not-mix pair never shares a truck, in either order") {
+    SegregationRules rules;
+    rules.doNotMix.insert({"S20|2027", "S21|2027"});
+    CHECK(canShareTruck({"S21|2027", "B1", "SITE-1"}, {{"S20|2027", "B1", "SITE-1"}}, rules, 0, false) == MixVerdict::DoNotMix);
+    CHECK(canShareTruck({"S20|2027", "B1", "SITE-1"}, {{"S21|2027", "B1", "SITE-1"}}, rules, 0, false) == MixVerdict::DoNotMix);
+}
+
+TEST_CASE("UT-62-03: same-site buildings with no mapping are not mixed") {
+    CHECK(canShareTruck({"G2", "B2", "SITE-1"}, {{"G1", "B1", "SITE-1"}}, {}, 0, false) == MixVerdict::SameSiteNeedsMapping);
+}
+
+TEST_CASE("UT-62-04 UT-62-05: with a mapping, one mixed same-site truck per lane-date and no second") {
+    SegregationRules mapped;
+    mapped.sameSiteMappingSupported = true;
+    CHECK(canShareTruck({"G2", "B2", "SITE-1"}, {{"G1", "B1", "SITE-1"}}, mapped, 0, false) == MixVerdict::Allowed);
+    CHECK(canShareTruck({"G2", "B2", "SITE-1"}, {{"G1", "B1", "SITE-1"}}, mapped, 1, false) == MixVerdict::SameSiteMixedTruckUsed);
+    CHECK(canShareTruck({"G2", "B2", "SITE-1"}, {{"G1", "B1", "SITE-1"}, {"G2", "B2", "SITE-1"}}, mapped, 1, true) == MixVerdict::Allowed);
+}
+
+TEST_CASE("UT-62-06: the 50% building rounding is M5's") {
+    const vector<ob::m5::BuildingEstimate> estimates = {{"B1", 1.5L, 0}, {"B2", 1.4L, 1}};
+    CHECK(buildingSlotTargets(estimates, 3, 50.0) == ob::m5::buildingTruckTargets(estimates, 3, 50.0));
+    CHECK(buildingSlotTargets(estimates, 2, 50.0) == ob::m5::buildingTruckTargets(estimates, 2, 50.0));
+}
+
+TEST_CASE("UT-63-01: the comparator ranks as at the frozen reference" * doctest::skip() *
+          doctest::description("SKIP: blocked by D3/E8 - golden reference 29dce40 comparison not yet run")) {
+    FAIL("blocked by D3/E8 - golden reference 29dce40 comparison not yet run");
+}
+
+TEST_CASE("UT-63-02: a plan serving every required unit beats one that adds filler but drops a required unit") {
+    vector<PlanUnit> units = unitsOf("A", 3, ServiceClass::MustGo);
+    for (PlanUnit& unit : unitsOf("F", 5, ServiceClass::CanGo)) units.push_back(unit);
+    const LaneDateRequest request = requestOf(units);
+    LaneDatePlan allRequired;
+    allRequired.trucks.push_back(PlannedTruck{request.slots[0], {0, 1, 2}, Hundredths(63000), 300, {}, FullnessLabel::Full});
+    LaneDatePlan moreFill;
+    moreFill.trucks.push_back(PlannedTruck{request.slots[0], {0, 1, 3, 4, 5, 6, 7}, Hundredths(147000), 700, {}, FullnessLabel::Full});
+    CHECK(betterPlan(request, allRequired, moreFill));
+    CHECK_FALSE(betterPlan(request, moreFill, allRequired));
+}
+
+TEST_CASE("UT-63-03: on a cube-bound lane a unit over the payload is still refused") {
+    vector<PlanUnit> units = unitsOf("A", 2, ServiceClass::MustGo);
+    units.push_back(unitOf("HEAVY", ServiceClass::MustGo, 200000));
+    const LaneDatePlan plan = planLaneDate(requestOf(units));
+    REQUIRE(plan.trucks.size() == 1);
+    CHECK(plan.trucks[0].gross <= m6Fixtures::profile7D().payload);
+    CHECK(plan.unplaced == vector<size_t>{2});
+}
+
+TEST_CASE("UT-63-04: on a weight-bound lane a unit that fails the floor is still refused") {
+    vector<PlanUnit> units = unitsOf("A", 2, ServiceClass::MustGo, 1000);
+    units.push_back(unitOf("BULKY", ServiceClass::MustGo, 1000, "G1", "B1", 4800, 10100));
+    LaneDateRequest request = requestOf(units);
+    request.binding = BindingMeasure::Weight;
+    const LaneDatePlan plan = planLaneDate(request);
+    REQUIRE(plan.trucks.size() == 1);
+    CHECK(plan.trucks[0].floor.verdict == FloorVerdict::Fits);
+    CHECK(plan.unplaced == vector<size_t>{2});
+}
+
+TEST_CASE("UT-63-05: a unit that would take the truck one unit load over the cap is refused") {
+    TrailerProfile capped = m6Fixtures::profile7D();
+    capped.payload = Hundredths(10000000);
+    const LaneDatePlan plan = planLaneDate(requestOf(unitsOf("A", 11, ServiceClass::MustGo), 1, capped));
+    REQUIRE(plan.trucks.size() == 1);
+    CHECK(plan.trucks[0].unitLoadHundredths == 1000);
+    CHECK(plan.unplaced.size() == 1);
+}
+
+TEST_CASE("UT-63-06 UT-63-07: UFX-45 serves 450 A and 25 B in five slots, with at most one mixed truck") {
+    // UFX-45 (synthetic): five equal slots of 100 unit loads; small square units on a large floor.
+    TrailerProfile fortyFive{"UFX-45", Hundredths(100000), Hundredths(10000), Hundredths(11000), Hundredths(100000000), int64_t{10000}, {}};
+    vector<PlanUnit> units;
+    for (size_t index = 0; index < 475; ++index) {
+        PlanUnit unit = unitOf((index < 450 ? "A" : "B") + to_string(1000 + index), ServiceClass::MustGo, 100, index < 450 ? "GA" : "GB",
+                               index < 450 ? "BA" : "BB", 1000, 1000);
+        units.push_back(unit);
+    }
+    LaneDateRequest request = requestOf(units, 5, fortyFive);
+    request.segregation.sameSiteMappingSupported = true;
+    const LaneDatePlan plan = planLaneDate(request);
+    REQUIRE(plan.trucks.size() == 5);
+    CHECK(plan.unplaced.empty());
+    size_t mixed = 0;
+    for (const PlannedTruck& truck : plan.trucks) {
+        bool hasA = false;
+        bool hasB = false;
+        for (const size_t index : truck.unitIndices) (units[index].group.groupId == "GA" ? hasA : hasB) = true;
+        mixed += hasA && hasB ? 1 : 0;
+    }
+    CHECK(mixed <= 1);
+}
+
+TEST_CASE("UT-63-08: a truck where no further eligible unit fits is FULL") {
+    const LaneDatePlan plan = planLaneDate(requestOf(unitsOf("A", 12, ServiceClass::MustGo)));
+    REQUIRE(plan.trucks.size() == 1);
+    CHECK(plan.trucks[0].unitIndices.size() == 10);
+    CHECK(plan.trucks[0].fullness == FullnessLabel::Full);
+}
+
+TEST_CASE("UT-63-09: room left with nothing left is not full - no goods left, never FULL") {
+    const LaneDatePlan plan = planLaneDate(requestOf(unitsOf("A", 3, ServiceClass::MustGo)));
+    REQUIRE(plan.trucks.size() == 1);
+    CHECK(plan.trucks[0].fullness == FullnessLabel::NotFullNoGoodsLeft);
+    CHECK(countOf(plan.messages, MessageCode::W_NOT_FULL_NO_GOODS_LEFT) == 1);
+}
+
+TEST_CASE("UT-63-10: weight at 99.5% with every unit placed is not FULL") {
+    TrailerProfile light = m6Fixtures::profile7D();
+    light.payload = Hundredths(100000);
+    vector<PlanUnit> units = {unitOf("HEAVY", ServiceClass::MustGo, 99000), unitOf("LIGHT", ServiceClass::MustGo, 500)};
+    const LaneDatePlan plan = planLaneDate(requestOf(units, 1, light));
+    REQUIRE(plan.trucks.size() == 1);
+    CHECK(plan.trucks[0].unitIndices.size() == 2);
+    CHECK(plan.trucks[0].fullness != FullnessLabel::Full);
+}
+
+TEST_CASE("UT-63-11: rule-limited, proven no-fit and incomplete fit check are three different labels") {
+    vector<PlanUnit> ruleLimited = unitsOf("A", 2, ServiceClass::MustGo);
+    ruleLimited.push_back(unitOf("OTHER", ServiceClass::MustGo, 21000, "G2", "B2"));
+    ruleLimited.back().group.site = "SITE-2";
+    const FullnessLabel rule = planLaneDate(requestOf(ruleLimited)).trucks[0].fullness;
+    const FullnessLabel proven = planLaneDate(requestOf(unitsOf("A", 11, ServiceClass::MustGo))).trucks[0].fullness;
+    vector<PlanUnit> unmapped = unitsOf("A", 2, ServiceClass::MustGo);
+    unmapped.push_back(unitOf("MAP", ServiceClass::MustGo));
+    unmapped.back().unit.cargoForm = CargoForm::NeedsMapping;
+    const FullnessLabel incomplete = planLaneDate(requestOf(unmapped)).trucks[0].fullness;
+    CHECK(rule == FullnessLabel::RuleLimited);
+    CHECK(proven == FullnessLabel::Full);
+    CHECK(incomplete == FullnessLabel::FitCheckIncomplete);
+}
+
+TEST_CASE("UT-63-12: when the full set stays Undecided the truck holds only its checked subset (proposal, needs agreement)") {
+    // UFX-PIN: three units fit as rows; the fourth needs the pinwheel, which is switched off here.
+    TrailerProfile pin{"UFX-PIN", m6Fixtures::pinSide, m6Fixtures::pinSide, Hundredths(11000), Hundredths(10000000), nullopt, {}};
+    vector<PlanUnit> units;
+    for (int index = 0; index < 4; ++index) {
+        PlanUnit unit = unitOf("P" + to_string(index), ServiceClass::MustGo, 21000, "G1", "B1", 4800, 4000);
+        unit.rotationAllowed = true;
+        units.push_back(unit);
+    }
+    LaneDateRequest request = requestOf(units, 1, pin);
+    request.floor.stagesEnabled = {true, true, false, true};
+    request.floor.budget.searchNodes = 10;
+    const LaneDatePlan plan = planLaneDate(request);
+    REQUIRE(plan.trucks.size() == 1);
+    CHECK(plan.trucks[0].unitIndices.size() == 3);
+    CHECK(plan.trucks[0].floor.verdict == FloorVerdict::Fits);
+    CHECK(plan.trucks[0].fullness == FullnessLabel::FitCheckIncomplete);
+    CHECK(countOf(plan.messages, MessageCode::W_GEOMETRY_UNDECIDED) == 1);
+}
+
+TEST_CASE("UT-63-13: one slot with demand for three trucks gives one candidate; the rest is not held") {
+    RunInputs inputs = m6Fixtures::ordinary7D();
+    inputs.sources = {inputs.sources.front()};
+    inputs.sources[0].opening = cases("300");
+    const RunResult result = runOf(inputs);
+    REQUIRE(result.laneDates.size() == 1);
+    CHECK(result.laneDates[0].candidates.size() == 1);
+    REQUIRE(notHeldOf(result, "A-001") != nullptr);
+    CHECK(notHeldOf(result, "A-001")->quantity == cases("200"));
+    CHECK(notHeldOf(result, "A-001")->reason == "NO_ROOM_IN_SLOTS");
+}
+
+TEST_CASE("UT-63-14: a budget exhausted before any checked placement holds nothing (proposal, needs agreement)") {
+    LaneDateRequest request = requestOf(unitsOf("A", 3, ServiceClass::MustGo));
+    request.floor.budget = FloorBudget{0, 0, 0};
+    request.floor.stagesEnabled = {true, true, false, true};
+    const LaneDatePlan plan = planLaneDate(request);
+    CHECK(plan.trucks.empty());
+    CHECK(plan.unplaced.size() == 3);
+}
+
+TEST_CASE("UT-63-15: an incumbent from another revision or profile" * doctest::skip() *
+          doctest::description("SKIP: not applicable - the planner never takes an external incumbent; every hold rests on a fresh check")) {
+    FAIL("not applicable");
+}
+
+TEST_CASE("UT-63-16: filler never displaces required cargo from a slot (proposal, needs agreement)") {
+    TrailerProfile oneUnit = m6Fixtures::profile7D();
+    oneUnit.unitLoadCapHundredths = 100;
+    const vector<PlanUnit> units = {unitOf("FILL", ServiceClass::CanGo), unitOf("REQ", ServiceClass::MustGo)};
+    const LaneDateRequest request = requestOf(units, 1, oneUnit);
+    const LaneDatePlan plan = chooseLaneDatePlan(request);
+    REQUIRE(plan.trucks.size() == 1);
+    CHECK(request.units[plan.trucks[0].unitIndices.front()].unit.huId == "REQ");
+}
+
+TEST_CASE("UT-64-01 UT-64-02: every commit of a date comes before any lane-date of a later date plans") {
+    const RunResult result = runOf(m6Fixtures::holiday7D());
+    const auto position = [&](const string& event) {
+        return find(result.events.begin(), result.events.end(), event) - result.events.begin();
+    };
+    for (int day = 0; day < 3; ++day) {
+        for (const string& event : result.events) {
+            if (event.rfind("commit ", 0) != 0 || event.find(isoText(plusDays(day))) == string::npos) continue;
+            for (const string& later : result.events) {
+                if (later.rfind("plan ", 0) == 0 && later.find(isoText(plusDays(day + 1))) != string::npos) {
+                    CHECK(position(event) < position(later));
+                }
+            }
+        }
+    }
+    CHECK(position("commit L1 " + isoText(friday)) < position("commit L1 " + isoText(plusDays(3))));
+}
+
+TEST_CASE("UT-64-03: 1, 2, 4 and 8 workers give the same run") {
+    RunInputs inputs = m6Fixtures::holiday7D();
+    inputs.slots.push_back(m6Fixtures::slot7D("L2", 0));
+    inputs.slots.push_back(m6Fixtures::slot7D("L3", 0));
+    const string reference = summaryOf(runOf(inputs, m6Fixtures::config7D(1)));
+    for (const size_t workers : {2, 4, 8}) {
+        CAPTURE(workers);
+        CHECK(summaryOf(runOf(inputs, m6Fixtures::config7D(workers))) == reference);
+    }
+}
+
+TEST_CASE("UT-64-04 UT-64-05: an injected competing hold is caught, replanned in place, the same with 1 and 8 workers") {
+    const auto injected = [](size_t workers) {
+        RunConfig config = m6Fixtures::config7D(workers);
+        bool fired = false;
+        config.beforeCommitForTest = [fired](const LaneDate& laneDate, RunLedger& ledger) mutable {
+            if (fired || laneDate.first != "L1") return;
+            fired = true;
+            REQUIRE(ledger.hold({"competitor", 1}, laneDate.second, {{{"F-002", "CS"}, cases("10")}}, ledger.version()).committed);
+        };
+        return runOf(m6Fixtures::holiday7D(), config);
+    };
+    const RunResult one = injected(1);
+    CHECK(countOf(one.messages, MessageCode::W_CLAIM_CONFLICT_REPLANNED) == 1);
+    CHECK(outcomeOf(one, "L1", 0)->replans == 1);
+    CHECK(loadsOn(one, "L1", 0) == map<string, long long>{{"A-001", 8}, {"F-002", 2}});
+    CHECK(one.ledger.checkInvariant().holds);
+    CHECK(summaryOf(injected(8)) == summaryOf(one));
+}
+
+TEST_CASE("UT-64-06: legacy sources belong to one lane, so no cross-lane conflict is raised") {
+    CHECK(countOf(runOf(m6Fixtures::holiday7D()).messages, MessageCode::E_CROSS_LANE_SOURCE_UNAPPROVED) == 0);
+}
+
+TEST_CASE("UT-64-07: a feed source eligible on two lanes is reported and offered only to its own lane") {
+    RunInputs inputs = m6Fixtures::holiday7D();
+    inputs.sources[4].otherEligibleLanes = {"L1"};  // B-001, own lane L2
+    PlanSource noLane = inputs.sources[5];
+    noLane.sourceRowId = "N-009";
+    noLane.laneId = "";
+    noLane.otherEligibleLanes = {"L3", "L2"};
+    inputs.sources.push_back(noLane);
+    const RunResult result = runOf(inputs);
+    CHECK(countOf(result.messages, MessageCode::E_CROSS_LANE_SOURCE_UNAPPROVED) == 2);
+    CHECK(loadsOn(result, "L2", 1) == map<string, long long>{{"B-001", 2}});
+    CHECK(loadsOn(result, "L1", 0).count("B-001") == 0);
+    REQUIRE(notHeldOf(result, "N-009") != nullptr);
+    CHECK(notHeldOf(result, "N-009")->reason == "QUARANTINED");
+}
+
+TEST_CASE("UT-64-08: a conflict on every commit stops after the bounded replans with a typed error (proposal, needs agreement)") {
+    RunConfig config = m6Fixtures::config7D();
+    int injections = 0;
+    config.beforeCommitForTest = [&injections](const LaneDate& laneDate, RunLedger& ledger) {
+        if (laneDate.first != "L1" || laneDate.second != m6Fixtures::day7D) return;
+        ledger.hold({"competitor-" + to_string(injections++), 1}, laneDate.second, {{{"A-001", "CS"}, cases("1")}}, ledger.version());
+    };
+    const RunResult result = runOf(m6Fixtures::holiday7D(), config);
+    CHECK(countOf(result.messages, MessageCode::X_REPLAN_LIMIT_REACHED) == 1);
+    CHECK(outcomeOf(result, "L1", 0)->candidates.empty());
+    CHECK(outcomeOf(result, "L1", 0)->replans == config.maxReplans);
+    CHECK(result.ledger.checkInvariant().holds);
+}
+
+TEST_CASE("UT-64-09: UFX-7D holiday: Fri 8 A + 2 F, Sat 2 B, Sun 3 C, Mon 4 F; 19 held and 8 not") {
+    const RunResult result = runOf(m6Fixtures::holiday7D());
+    CHECK(loadsOn(result, "L1", 0) == map<string, long long>{{"A-001", 8}, {"F-002", 2}});
+    CHECK(loadsOn(result, "L2", 1) == map<string, long long>{{"B-001", 2}});
+    CHECK(loadsOn(result, "L3", 2) == map<string, long long>{{"C-003", 3}});
+    CHECK(loadsOn(result, "L1", 3) == map<string, long long>{{"F-002", 4}});
+    long long held = 0;
+    long long notHeld = 0;
+    for (const auto& [key, entry] : result.ledger.entries()) {
+        held += entry.heldTotal.digits() / 10;
+        notHeld += entry.unheld.digits() / 10;
+    }
+    CHECK(held == 19);
+    CHECK(notHeld == 8);
+    CHECK(notHeldOf(result, "G-004")->reason == "NOT_YET_AVAILABLE");
+    CHECK(outcomeOf(result, "L1", 0)->fullness.front() == FullnessLabel::Full);
+    CHECK(outcomeOf(result, "L2", 1)->fullness.front() == FullnessLabel::NotFullNoGoodsLeft);
+}
+
+TEST_CASE("UT-64-10: the ordinary variant puts a truck on L1 Friday only, every other source not held with its reason") {
+    const RunResult result = runOf(m6Fixtures::ordinary7D());
+    REQUIRE(result.laneDates.size() == 1);
+    CHECK(loadsOn(result, "L1", 0) == map<string, long long>{{"A-001", 8}, {"F-002", 2}});
+    CHECK(notHeldOf(result, "B-001")->reason == "NO_AUTHORIZED_SLOT");
+    CHECK(notHeldOf(result, "C-003")->reason == "NO_AUTHORIZED_SLOT");
+    CHECK(notHeldOf(result, "F-002")->reason == "NO_ROOM_IN_SLOTS");
+    CHECK(notHeldOf(result, "F-002")->quantity == cases("40"));
+    CHECK(notHeldOf(result, "G-004")->reason == "NOT_YET_AVAILABLE");
+    CHECK(notHeldOf(result, "H-005")->reason == "NOT_YET_AVAILABLE");
+}
+
+TEST_CASE("m6RunOrchestrator: candidates never exceed slots, and no candidate lands on an unslotted lane-date") {
+    for (const RunInputs& inputs : {m6Fixtures::holiday7D(), m6Fixtures::ordinary7D()}) {
+        const RunResult result = runOf(inputs);
+        for (const LaneDateOutcome& outcome : result.laneDates) {
+            size_t slots = 0;
+            for (const PlannedSlot& slot : inputs.slots) slots += slot.slot.laneId == outcome.laneDate.first && slot.slot.date == outcome.laneDate.second;
+            CHECK(outcome.candidates.size() <= slots);
+            CHECK(slots > 0);
+        }
+    }
+}
+
+TEST_CASE("m6RunOrchestrator: allowing filler leaves no source with more unheld than without it") {
+    const auto unheldBySource = [](int pullForwardDays) {
+        RunConfig config = m6Fixtures::config7D();
+        config.pullForwardDays = pullForwardDays;
+        const RunResult result = runOf(m6Fixtures::holiday7D(), config);
+        map<string, ExactQty> unheld;
+        for (const auto& [key, entry] : result.ledger.entries()) unheld.emplace(key.sourceRowId, entry.unheld);
+        return unheld;
+    };
+    const map<string, ExactQty> withFiller = unheldBySource(10);
+    const map<string, ExactQty> withoutFiller = unheldBySource(0);
+    for (const auto& entry : withFiller) {
+        CAPTURE(entry.first);
+        CHECK_FALSE(withoutFiller.at(entry.first) < entry.second);
+    }
+}
+
+TEST_CASE("UT-71-01 UT-71-02 UT-71-03: invalidating Friday L1 frees A and F, affects Monday L1, and leaves L2 and L3 alone") {
+    RunResult result = runOf(m6Fixtures::holiday7D());
+    const CandidateKey fridayL1 = outcomeOf(result, "L1", 0)->candidates.front();
+    const CandidateKey mondayL1 = outcomeOf(result, "L1", 3)->candidates.front();
+    const InvalidationResult invalidated = invalidate(result.store, result.ledger, fridayL1, "T3 rejection");
+    CHECK_FALSE(invalidated.notice);
+    CHECK(invalidated.released == vector<SourceKey>{{"A-001", "CS"}, {"F-002", "CS"}});
+    CHECK(result.ledger.entry({"A-001", "CS"})->unheld == cases("80"));
+    CHECK(result.ledger.entry({"F-002", "CS"})->unheld == cases("20"));
+    CHECK(invalidated.affected == vector<CandidateKey>{mondayL1});
+    CHECK(result.store.find(fridayL1)->statuses().stale);
+    CHECK(result.ledger.checkInvariant().holds);
+}
+
+TEST_CASE("UT-71-04: F-002 changed inside the run makes Friday and Monday stale with E_STALE_REVISION") {
+    RunResult result = runOf(m6Fixtures::holiday7D());
+    const vector<Message> messages = invalidateForChangedSources(result.store, result.ledger, {{"F-002", "CS"}});
+    CHECK(messages.size() == 2);
+    for (const Message& message : messages) CHECK(message.code == MessageCode::E_STALE_REVISION);
+    CHECK(result.store.find(outcomeOf(result, "L1", 0)->candidates.front())->statuses().stale);
+    CHECK(result.store.find(outcomeOf(result, "L1", 3)->candidates.front())->statuses().stale);
+    CHECK_FALSE(result.store.find(outcomeOf(result, "L2", 1)->candidates.front())->statuses().stale);
+}
+
+TEST_CASE("UT-71-05: a changed slot or profile makes its candidates stale, and their verdicts unusable") {
+    RunResult result = runOf(m6Fixtures::holiday7D());
+    const CandidateKey saturday = outcomeOf(result, "L2", 1)->candidates.front();
+    CHECK(invalidateForChangedSlots(result.store, result.ledger, {result.store.find(saturday)->content().slot.slotId}, {}).size() == 1);
+    CHECK(T3VerdictIntake::apply(result.store, saturday, T3Verdict::Accepted) == MessageCode::E_VERDICT_KEY_MISMATCH);
+    const vector<Message> profile = invalidateForChangedSlots(result.store, result.ledger, {}, {capabilityFingerprint(m6Fixtures::profile7D())});
+    CHECK(profile.size() == 3);
+}
+
+TEST_CASE("UT-71-06: invalidating twice releases nothing twice and gives a typed notice") {
+    RunResult result = runOf(m6Fixtures::holiday7D());
+    const CandidateKey fridayL1 = outcomeOf(result, "L1", 0)->candidates.front();
+    invalidate(result.store, result.ledger, fridayL1, "first");
+    const InvalidationResult second = invalidate(result.store, result.ledger, fridayL1, "second");
+    CHECK(second.notice == MessageCode::X_INVALIDATION_REPEATED);
+    CHECK(second.released.empty());
+    CHECK(result.ledger.entry({"A-001", "CS"})->unheld == cases("80"));
+}
+
+TEST_CASE("UT-71-07: an unknown key is E_VERDICT_KEY_MISMATCH and releases nothing") {
+    RunResult result = runOf(m6Fixtures::holiday7D());
+    CandidateKey foreign = outcomeOf(result, "L1", 0)->candidates.front();
+    foreign.runId = "run-2";
+    const uint64_t version = result.ledger.version();
+    CHECK(invalidate(result.store, result.ledger, foreign, "stale").notice == MessageCode::E_VERDICT_KEY_MISMATCH);
+    CHECK(result.ledger.version() == version);
+}
+
+TEST_CASE("UT-71-08: a replan with no rebuild scope is refused") {
+    const Parsed<vector<LaneDate>> scope = replanScope(nullopt, {"L1", friday}, {{"L1", friday}});
+    REQUIRE_FALSE(scope.ok());
+    CHECK(scope.error->field == "rebuild_scope");
+}
+
+TEST_CASE("UT-71-09: each rebuild scope gives its own deterministic affected set") {
+    const vector<LaneDate> laneDates = {{"L2", friday}, {"L1", friday}, {"L1", plusDays(3)}, {"L3", friday}};
+    CHECK(*replanScope(RebuildScope::LaneDate, {"L1", friday}, laneDates).value == vector<LaneDate>{{"L1", friday}});
+    CHECK(*replanScope(RebuildScope::AllLanesOnDate, {"L1", friday}, laneDates).value ==
+          vector<LaneDate>{{"L1", friday}, {"L2", friday}, {"L3", friday}});
+}
+
+}  // TEST_SUITE

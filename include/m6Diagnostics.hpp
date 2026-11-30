@@ -54,6 +54,7 @@ enum class MessageCode {
     X_MESSAGE_LOG_OVERFLOW,
     X_CONFIGURATION_REFUSED,
     X_LEGACY_ROW_EXCLUDED,
+    X_REPLAN_LIMIT_REACHED,
 };
 
 enum class Severity { Error, Warning, Info };
