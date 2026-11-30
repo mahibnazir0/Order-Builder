@@ -293,6 +293,13 @@ add_library(ob_m6_geometry STATIC
 )
 target_link_libraries(ob_m6_geometry PUBLIC ob_m6_core ob_m6_validator PRIVATE ob_warnings)
 
+# Planning, ledger, candidates and outputs. Later slices add the M5 adapters here, linking ob_core.
+add_library(ob_m6 STATIC
+  src/m6RunLedger/m6RunLedger.cpp
+  src/m6Candidate/m6Candidate.cpp
+)
+target_link_libraries(ob_m6 PUBLIC ob_m6_geometry PRIVATE ob_warnings)
+
 # UT-44-10: an executable that links the validator without the geometry library builds and runs.
 add_executable(ob_m6_validator_alone tests/m6/m6ValidatorAlone.cpp)
 target_link_libraries(ob_m6_validator_alone PRIVATE ob_m6_validator ob_warnings)
@@ -310,10 +317,12 @@ add_executable(ob_m6_tests
   tests/m6/testM6RowOptimizer.cpp
   tests/m6/testM6FloorChecker.cpp
   tests/m6/testM6ProofRecord.cpp
+  tests/m6/testM6RunLedger.cpp
+  tests/m6/testM6Candidate.cpp
 )
 target_include_directories(ob_m6_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party
                                                ${CMAKE_CURRENT_SOURCE_DIR}/tests/m6/support
                                                ${CMAKE_CURRENT_SOURCE_DIR}/tests/m5/support)
-target_link_libraries(ob_m6_tests PRIVATE ob_m6_geometry ob_m6_validator ob_m6_core ob_warnings Threads::Threads)
+target_link_libraries(ob_m6_tests PRIVATE ob_m6 ob_m6_geometry ob_m6_validator ob_m6_core ob_warnings Threads::Threads)
 add_test(NAME m6Core COMMAND ob_m6_tests -ts=m6
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

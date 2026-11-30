@@ -103,4 +103,27 @@ inline std::vector<ob::m6::FloorItem> two60Units() { return identicalUnits("T", 
 // UFX-BIG (synthetic): one 101 x 101 in unit on a 100 x 100 in floor.
 inline std::vector<ob::m6::FloorItem> bigUnits() { return identicalUnits("B", 1, 10100, 10100); }
 
+// UFX-7D (synthetic, FX-SYN-7D): run date Wednesday W = 2026-11-25, D = Friday 2026-11-27.
+// Native unit CS, 10 CS per unit load, pull-forward limit 10 days.
+inline const ob::m6::CalendarDate runDate7D{2026, 11, 25};
+inline const ob::m6::CalendarDate day7D{2026, 11, 27};
+
+struct Source7D {
+    std::string sourceRowId;
+    std::string laneId;
+    int availableOffset;  // days after D
+    int dueOffset;
+    const char* casesText;
+};
+
+inline const std::vector<Source7D>& sources7D() {
+    static const std::vector<Source7D> sources = {
+        {"A-001", "L1", 0, 0, "80"}, {"F-002", "L1", 0, 3, "60"}, {"G-004", "L1", 4, 5, "50"},
+        {"H-005", "L1", 7, 7, "30"}, {"B-001", "L2", 1, 1, "20"}, {"C-003", "L3", 2, 2, "30"},
+    };
+    return sources;
+}
+
+inline ob::m6::ExactQty cases(const char* text) { return *ob::m6::ExactQty::parse(text).value; }
+
 }  // namespace m6Fixtures
