@@ -53,6 +53,7 @@ enum class MessageCode {
     X_INVALIDATION_REPEATED,
     X_MESSAGE_LOG_OVERFLOW,
     X_CONFIGURATION_REFUSED,
+    X_LEGACY_ROW_EXCLUDED,
 };
 
 enum class Severity { Error, Warning, Info };

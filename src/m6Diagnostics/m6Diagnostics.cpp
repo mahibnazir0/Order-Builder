@@ -70,6 +70,8 @@ const vector<CodeSpec> registry = {
      "messages dropped and counted", true},
     {MessageCode::X_CONFIGURATION_REFUSED, "X_CONFIGURATION_REFUSED", error, false, false, false, "run refused",
      true},
+    {MessageCode::X_LEGACY_ROW_EXCLUDED, "X_LEGACY_ROW_EXCLUDED", error, false, false, true,
+     "row quarantined with the M5 validator's reason", true},
 };
 
 auto dateKey(const optional<CalendarDate>& date) {

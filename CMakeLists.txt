@@ -297,8 +297,14 @@ target_link_libraries(ob_m6_geometry PUBLIC ob_m6_core ob_m6_validator PRIVATE o
 add_library(ob_m6 STATIC
   src/m6RunLedger/m6RunLedger.cpp
   src/m6Candidate/m6Candidate.cpp
+  src/m6Snapshot/m6Snapshot.cpp
+  src/m6Joins/m6Joins.cpp
+  src/m6Ctl/m6Ctl.cpp
+  src/m6Slots/m6Slots.cpp
+  src/m6Conversion/m6Conversion.cpp
 )
-target_link_libraries(ob_m6 PUBLIC ob_m6_geometry PRIVATE ob_warnings)
+target_include_directories(ob_m6 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+target_link_libraries(ob_m6 PUBLIC ob_m6_geometry ob_core PRIVATE ob_warnings)
 
 # UT-44-10: an executable that links the validator without the geometry library builds and runs.
 add_executable(ob_m6_validator_alone tests/m6/m6ValidatorAlone.cpp)
@@ -319,6 +325,7 @@ add_executable(ob_m6_tests
   tests/m6/testM6ProofRecord.cpp
   tests/m6/testM6RunLedger.cpp
   tests/m6/testM6Candidate.cpp
+  tests/m6/testM6Adapters.cpp
 )
 target_include_directories(ob_m6_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party
                                                ${CMAKE_CURRENT_SOURCE_DIR}/tests/m6/support
