@@ -129,6 +129,7 @@ Parsed<CalendarDate> parseIsoDate(std::string_view text);
 CalendarDate addDays(CalendarDate date, int days);
 long long daysBetween(CalendarDate from, CalendarDate to);
 int weekdayIndex(CalendarDate date);  // 0 is Monday, 6 is Sunday, as isoDate.hpp
+const char* weekdayName(CalendarDate date);  // "Monday" .. "Sunday"
 std::string isoText(CalendarDate date);
 
 }  // namespace ob::m6

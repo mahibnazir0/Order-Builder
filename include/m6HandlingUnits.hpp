@@ -30,6 +30,8 @@ struct UnitLoadModel {
     Hundredths footprintWidth;
     Hundredths height;
     std::string requestedForm = "STANDARD";  // a configured form; HAND_STACKED and the like are refused
+    int cri = 0;
+    bool rotationAllowed = false;
 };
 
 struct HandlingUnitSource {

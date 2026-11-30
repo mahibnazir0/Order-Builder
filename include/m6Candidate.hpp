@@ -62,6 +62,8 @@ struct HandlingUnitRecord {
     Hundredths gross;  // 0.01 lb
     Hundredths tare;   // 0.01 lb
     std::int64_t deckCount;
+    int cri = 0;                   // 0: blank in the product master
+    bool rotationAllowed = false;  // the quarter turn is an allowed orientation
 };
 
 struct DateAuthority {
@@ -135,8 +137,8 @@ public:
     // Revision 1, with candidate_id from (snapshot, lane, date, slot, position). Refused when that
     // candidate already exists.
     Parsed<CandidateKey> create(CandidateContent content);
-    // Revision N + 1 of a live revision; the old revision is marked stale and kept. Refused for a
-    // stale or unknown key.
+    // Revision N + 1 of the latest revision, stale or not (a replan after invalidation); the old
+    // revision is marked stale and kept. Refused for an older revision or an unknown key.
     Parsed<CandidateKey> revise(const CandidateKey& current, CandidateContent content);
     // Marks a revision stale (invalidated). False for an unknown key; idempotent otherwise.
     bool markStale(const CandidateKey& key);

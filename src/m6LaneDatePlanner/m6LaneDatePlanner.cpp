@@ -62,6 +62,7 @@ public:
         for (size_t index = 0; index < request_.units.size(); ++index) {
             if (!placed[index]) plan_.unplaced.push_back(index);
         }
+        if (timeLimitHit_) plan_.messages.push_back(Message{MessageCode::W_TIME_LIMIT_HIT, request_.laneId, request_.departure, {}, {}});
         return std::move(plan_);
     }
 
@@ -83,6 +84,7 @@ private:
         const Parsed<FloorResult> floor =
             checkFloor(floorItemsOf(request_, trial), slot.profile.usableLength, slot.profile.usableWidth, request_.floor);
         if (!floor.ok()) return Refusal::Undecided;
+        timeLimitHit_ = timeLimitHit_ || !floor.value->replayComparable;
         if (floor.value->verdict == FloorVerdict::DoesNotFit) return Refusal::ProvenNoFit;
         if (floor.value->verdict != FloorVerdict::Fits) return Refusal::Undecided;
 
@@ -133,6 +135,7 @@ private:
     const LaneDateRequest& request_;
     bool withFiller_;
     size_t mixedTrucks_ = 0;
+    bool timeLimitHit_ = false;
     LaneDatePlan plan_;
 };
 

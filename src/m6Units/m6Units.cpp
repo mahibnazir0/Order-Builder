@@ -293,6 +293,11 @@ int weekdayIndex(CalendarDate date) {
     return static_cast<int>(shifted < 0 ? shifted + 7 : shifted);
 }
 
+const char* weekdayName(CalendarDate date) {
+    static const char* const names[] = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"};
+    return names[weekdayIndex(date)];
+}
+
 string isoText(CalendarDate date) {
     return zeroPadded(date.year, 4) + "-" + zeroPadded(date.month, 2) + "-" + zeroPadded(date.day, 2);
 }

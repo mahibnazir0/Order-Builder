@@ -313,6 +313,14 @@ add_library(ob_m6 STATIC
   src/m6LaneDatePlanner/m6LaneDatePlanner.cpp
   src/m6RunOrchestrator/m6RunOrchestrator.cpp
   src/m6Invalidation/m6Invalidation.cpp
+  src/m6T3Projection/m6T3Projection.cpp
+  src/m6M7Interface/m6M7Interface.cpp
+  src/m6DefaultParameter/m6DefaultParameter.cpp
+  src/m6Board/m6Board.cpp
+  src/m6LedgerReport/m6LedgerReport.cpp
+  src/m6MachineJson/m6MachineJson.cpp
+  src/m6EvidenceManifest/m6EvidenceManifest.cpp
+  src/m6ClientFeed/m6ClientFeed.cpp
 )
 target_include_directories(ob_m6 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 target_link_libraries(ob_m6 PUBLIC ob_m6_geometry ob_core PRIVATE ob_warnings)
@@ -341,6 +349,9 @@ add_executable(ob_m6_tests
   tests/m6/testM6Cargo.cpp
   tests/m6/testM6Equipment.cpp
   tests/m6/testM6Planning.cpp
+  tests/m6/testM6Handoff.cpp
+  tests/m6/testM6Outputs.cpp
+  tests/m6/testM6ClientFeed.cpp
 )
 target_include_directories(ob_m6_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party
                                                ${CMAKE_CURRENT_SOURCE_DIR}/tests/m6/support

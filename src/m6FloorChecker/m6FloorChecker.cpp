@@ -87,6 +87,7 @@ private:
         }
         record.ran = true;
         current_ = &record;
+        polledThisStage_ = false;
         body();
         return result_.verdict != FloorVerdict::Undecided || result_.internalError || safetyStopped_;
     }
@@ -126,7 +127,11 @@ private:
             budgetStopped_ = true;
             return true;
         }
-        if ((current_->workCount & 1023) == 0 && safetyFired(config_)) {
+        // Polled on each stage's first budgeted unit and every 1,024 after, so even a small check
+        // sees the stop.
+        const bool poll = !polledThisStage_ || (current_->workCount & 1023) == 0;
+        polledThisStage_ = true;
+        if (poll && safetyFired(config_)) {
             current_->outcome = StageOutcome::SafetyStop;
             safetyStopped_ = true;
             return true;
@@ -454,6 +459,7 @@ private:
     StageRecord* current_ = nullptr;
     bool budgetStopped_ = false;
     bool safetyStopped_ = false;
+    bool polledThisStage_ = false;
 
     vector<FootprintClass> classes_;
     RowList catalogue_{{}, {}, false, RowStop::None, CatalogueKind::Full};

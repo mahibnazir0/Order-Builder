@@ -98,7 +98,9 @@ private:
             const HandlingUnitSource unitSource{source.sourceRowId, source.nativeUom, entry->unheld, source.available, source.due,
                                                 serviceClass, serviceClass == ServiceClass::MustGo ? HoldReason::Due : HoldReason::EarlyFiller,
                                                 lane + "@" + isoText(departure)};
-            const Parsed<HandlingUnitsResult> units = buildHandlingUnits(unitSource, source.model);
+            UnitLoadModel model = source.model;
+            model.rotationAllowed = source.rotationAllowed;
+            const Parsed<HandlingUnitsResult> units = buildHandlingUnits(unitSource, model);
             if (!units.ok()) continue;
             for (const HandlingUnitRecord& unit : units.value->units) {
                 const optional<int64_t> unitLoads = unit.cargoForm == CargoForm::NeedsMapping

@@ -24,7 +24,9 @@ Parsed<CandidateKey> CandidateStore::create(CandidateContent content) {
 }
 
 Parsed<CandidateKey> CandidateStore::revise(const CandidateKey& current, CandidateContent content) {
-    if (!isLive(current)) return Parsed<CandidateKey>::failure("candidateKey", current.candidateId, "not a live revision");
+    if (find(current) == nullptr || latest(current.candidateId) != find(current)) {
+        return Parsed<CandidateKey>::failure("candidateKey", current.candidateId, "not the latest revision");
+    }
     const string id = candidateId(snapshotFingerprint_, content.laneId, content.departureDate, content.slot.slotId,
                                   content.slot.slotPosition);
     if (id != current.candidateId) {

@@ -69,7 +69,7 @@ Parsed<HandlingUnitsResult> buildHandlingUnits(const HandlingUnitSource& source,
     while (!(remaining < *perUnit.value)) {
         result.units.push_back(HandlingUnitRecord{unitId(index++), CargoForm::WholeUnitLoad, {constituent(*perUnit.value)},
                                                   model.footprintLength, model.footprintWidth, model.height, Hundredths(*unitGross),
-                                                  Hundredths(tare), deckCount});
+                                                  Hundredths(tare), deckCount, model.cri, model.rotationAllowed});
         remaining = *remaining.minus(*perUnit.value);
     }
     if (!remaining.isZero()) {
@@ -79,7 +79,7 @@ Parsed<HandlingUnitsResult> buildHandlingUnits(const HandlingUnitSource& source,
         if (!gross || !partTare) return refuse("weight", "out of range");
         result.units.push_back(HandlingUnitRecord{unitId(index), CargoForm::PartialUnitLoadOnDeck, {constituent(remaining)},
                                                   model.footprintLength, model.footprintWidth, model.height, Hundredths(*gross),
-                                                  Hundredths(*partTare), deckCount});
+                                                  Hundredths(*partTare), deckCount, model.cri, model.rotationAllowed});
     }
     return Parsed<HandlingUnitsResult>::success(std::move(result));
 }

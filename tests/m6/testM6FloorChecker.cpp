@@ -148,7 +148,8 @@ TEST_CASE("UT-43-09: the wall-clock safety stop gives Undecided and W_TIME_LIMIT
     CHECK(result.verdict == FloorVerdict::Undecided);
     CHECK(raised(result, MessageCode::W_TIME_LIMIT_HIT));
     CHECK_FALSE(result.replayComparable);
-    CHECK(stageOf(result, FloorStage::GeneralSearch).outcome == StageOutcome::SafetyStop);
+    CHECK(stageOf(result, FloorStage::RowModel).outcome == StageOutcome::SafetyStop);
+    CHECK_FALSE(stageOf(result, FloorStage::GeneralSearch).ran);
 }
 
 TEST_CASE("UT-43-10: 1, 2, 4 and 8 concurrent runs give the identical result and witness") {
