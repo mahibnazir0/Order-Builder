@@ -1,7 +1,7 @@
 // MOD-10, MOD-12 (legacy), MOD-20, MOD-22, MOD-30: the M6 adapters over the unchanged M5 readers.
 // Each M5-pin case calls M5 directly on the same input and checks the adapter reproduces it.
 #include "doctest.h"
-#include "../runTempFolder.hpp"
+#include "m6LegacyDay.hpp"
 #include "m6Canonical.hpp"
 #include "m6Conversion.hpp"
 #include "m6Ctl.hpp"
@@ -21,55 +21,7 @@ using namespace ob::m6;
 
 namespace {
 
-const string requestId = "#STR_PA4400_20261125154458#";  // run date Wednesday 2026-11-25
-const string productHeader = "ID,Description,Length,Width,Height,Strength,UoM,Weight,Cases_Layer,Layers_Unit_Load,Cases_Unit_Load,Pallet_ID";
-const string weekdayCtl = R"({"ZDATE":"","ZDAY":"WEDNESDAY","LEVEL_LOAD_START":2,"LEVEL_LOAD_END":6,"AUTO_O2":2})";
-
-string strRow(const string& idpr, const string& matnr, const string& date, const string& trans, const string& uom = "CS",
-              const string& origin = "2027", const string& destination = "2528") {
-    return R"({"IDPR":")" + idpr + R"(","BNFPO":10,"LOCFRNO":")" + origin + R"(","LOCTONO":")" + destination + R"(","MATNR":")" +
-           matnr + R"(","DATFR_TA":")" + date + R"(","DATTO_TA":")" + date + R"(","SHIP_COND":"TL","PLANNER_SNP":"S1","CONFIRMED_DATE":")" +
-           date + R"(","AVAIL_DATE":")" + date + R"(","TPRIO":1,"TRANS":)" + trans + R"(,"AVAIL_QTY":0,"UNITOFMEAS":")" + uom +
-           R"(","CTL_DATE":")" + date + R"("})";
-}
-
-string booking(const string& date, const string& loads, const string& origin = "2027", const string& destination = "2528") {
-    return R"({"LOCFRNO":")" + origin + R"(","LOCTONO":")" + destination + R"(","SHIP_COND":"TL","DATFR_TA":")" + date +
-           R"(","DATTO_TA":")" + date + R"(","ZZNA_EQUIP_SIZE":"53F","NO_OF_LOADS":)" + loads + R"(,"EBELN":""})";
-}
-
-string joined(const vector<string>& parts) {
-    string text;
-    for (size_t index = 0; index < parts.size(); ++index) text += (index ? "," : "") + parts[index];
-    return text;
-}
-
-struct Day {
-    vector<string> demandRows = {strRow("R1", "UFX-PROD", "2026-11-27", "250")};
-    vector<string> ctlRows = {weekdayCtl};
-    vector<string> bookings = {booking("2026-11-27", "1")};
-    vector<string> productRows = {"UFX-PROD,Synthetic,40,48,50,5,CS,2,10,10,100,TLD"};
-    string request = requestId;
-};
-
-LegacyInputPaths write(const string& name, const Day& day) {
-    const filesystem::path folder = testTemp::runTempFolder() / ("m6_" + name);
-    filesystem::create_directories(folder);
-    LegacyInputPaths paths{(folder / "demand.json").string(), (folder / "products.csv").string(), (folder / "placeholder.json").string()};
-    ofstream(paths.demand) << R"({"REQUEST_ID":")" << day.request << R"(","STR":[)" << joined(day.demandRows) << R"(],"CTL":[)"
-                           << joined(day.ctlRows) << R"(],"DNM":[]})";
-    ofstream products(paths.product);
-    products << productHeader << "\n";
-    for (const string& row : day.productRows) products << row << "\n";
-    ofstream(paths.placeholder) << R"({"PHOLDER":[)" << joined(day.bookings) << "]}";
-    return paths;
-}
-
-LegacySnapshot freeze(const string& name, const Day& day, const LegacyConfig& config = {}) {
-    const Parsed<LegacySnapshot> snapshot = freezeLegacy(write(name, day), config);
-    REQUIRE_MESSAGE(snapshot.ok(), (snapshot.error ? snapshot.error->reason : ""));
-    return *snapshot.value;
-}
+using namespace m6LegacyDay;
 
 bool hasMessage(const vector<Message>& messages, MessageCode code) {
     return any_of(messages.begin(), messages.end(), [&](const Message& message) { return message.code == code; });
