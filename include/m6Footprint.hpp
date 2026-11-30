@@ -6,6 +6,7 @@
 // The caller names each item; two items with the same size but different ids stay two items.
 // ============================================================================
 
+#include "m6Canonical.hpp"
 #include "m6Units.hpp"
 
 #include <cstdint>
@@ -83,5 +84,11 @@ struct MetricTrailerInput {
 // Converts each dimension once, as a capacity (rounded toward the smaller limit), and records
 // every conversion on the profile.
 Parsed<TrailerProfile> metricTrailerProfile(const MetricTrailerInput& input);
+
+// The canonical capability record: name, dimensions, payload, cap (null when unlimited) and the
+// metric conversions it came from.
+CanonicalValue capabilityRecord(const TrailerProfile& profile);
+// SHA-256 of capabilityRecord's canonical text (spec 3.4).
+std::string capabilityFingerprint(const TrailerProfile& profile);
 
 }  // namespace ob::m6

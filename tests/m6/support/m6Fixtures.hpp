@@ -2,9 +2,13 @@
 // M6 unit-test fixtures. Every fixture here is SYNTHETIC: built by hand for the tests, never taken
 // from customer data.
 
+#include "m6FloorChecker.hpp"
 #include "m6Footprint.hpp"
+#include "m6LayoutValidator.hpp"
 #include "m6Units.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -26,5 +30,77 @@ inline std::vector<ob::m6::OrientedItem> paperItems() {
     }
     return items;
 }
+
+inline ob::m6::Hundredths inchesHundredths(std::int64_t wholeInches) { return ob::m6::Hundredths(wholeInches * 100); }
+
+// Identical units named <prefix>01, <prefix>02, ... of length x width hundredths.
+inline std::vector<ob::m6::FloorItem> identicalUnits(const std::string& prefix, std::size_t count, std::int64_t length,
+                                                     std::int64_t width, bool rotationAllowed = true) {
+    std::vector<ob::m6::FloorItem> units;
+    for (std::size_t index = 1; index <= count; ++index) {
+        units.push_back({prefix + (index < 10 ? "0" : "") + std::to_string(index), ob::m6::Hundredths(length),
+                         ob::m6::Hundredths(width), rotationAllowed, true});
+    }
+    return units;
+}
+
+// UFX-CON21 (synthetic, CONSTRUCTED): 21 rotatable 40 x 48 in units (40 along x unturned) on the
+// declared 473.70 x 92.52 in floor, with the preview 8 witness (7 + 4 + 6 + 1 + 3).
+inline const ob::m6::Hundredths con21Length{47370};
+inline const ob::m6::Hundredths con21Width{9252};
+
+inline std::vector<ob::m6::FloorItem> con21Units() { return identicalUnits("C", 21, 4000, 4800); }
+
+inline std::vector<ob::m6::Placement> con21Witness() {
+    struct Band {
+        std::int64_t y;
+        std::vector<std::int64_t> xs;
+        bool turned;  // 48 along x, 40 across
+    };
+    const std::vector<Band> bands = {{0, {0, 40, 80, 120, 160, 200, 240}, false},
+                                     {0, {280, 328, 376, 424}, true},
+                                     {52, {0, 48, 96, 144, 192, 240}, true},
+                                     {44, {288}, false},
+                                     {52, {328, 376, 424}, true}};
+    const std::vector<ob::m6::FloorItem> units = con21Units();
+    std::vector<ob::m6::Placement> witness;
+    std::size_t next = 0;
+    for (const Band& band : bands) {
+        for (const std::int64_t x : band.xs) {
+            const ob::m6::FloorItem& unit = units[next++];
+            witness.push_back({unit.unitId, inchesHundredths(x), inchesHundredths(band.y),
+                               band.turned ? unit.width : unit.length, band.turned ? unit.length : unit.width, band.turned});
+        }
+    }
+    return witness;
+}
+
+inline ob::m6::ValidatorRequest con21Request() {
+    ob::m6::ValidatorRequest request{{}, con21Length, con21Width};
+    for (const ob::m6::FloorItem& unit : con21Units()) request.items.push_back({unit.unitId, unit.length, unit.width, true});
+    return request;
+}
+
+// UFX-PIN (synthetic): four 40 x 48 in units on an 88.01 x 88.01 in floor.
+inline const ob::m6::Hundredths pinSide{8801};
+inline std::vector<ob::m6::FloorItem> pinUnits() { return identicalUnits("P", 4, 4800, 4000); }
+
+inline std::vector<ob::m6::Placement> pinWitness() {
+    const std::vector<ob::m6::FloorItem> units = pinUnits();
+    // (x, y, x extent, y extent) in inches; a unit is turned when its x extent is 40.
+    const std::int64_t layout[4][4] = {{0, 0, 48, 40}, {48, 0, 40, 48}, {40, 48, 48, 40}, {0, 40, 40, 48}};
+    std::vector<ob::m6::Placement> witness;
+    for (std::size_t index = 0; index < 4; ++index) {
+        witness.push_back({units[index].unitId, inchesHundredths(layout[index][0]), inchesHundredths(layout[index][1]),
+                           inchesHundredths(layout[index][2]), inchesHundredths(layout[index][3]), layout[index][2] == 40});
+    }
+    return witness;
+}
+
+// UFX-TWO60 (synthetic): two 60 x 60 in units on a 100 x 100 in floor; area passes, no layout exists.
+inline std::vector<ob::m6::FloorItem> two60Units() { return identicalUnits("T", 2, 6000, 6000); }
+
+// UFX-BIG (synthetic): one 101 x 101 in unit on a 100 x 100 in floor.
+inline std::vector<ob::m6::FloorItem> bigUnits() { return identicalUnits("B", 1, 10100, 10100); }
 
 }  // namespace m6Fixtures

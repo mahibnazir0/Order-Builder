@@ -74,4 +74,30 @@ Parsed<TrailerProfile> metricTrailerProfile(const MetricTrailerInput& input) {
     return validatedTrailerProfile(std::move(profile));
 }
 
+CanonicalValue capabilityRecord(const TrailerProfile& profile) {
+    CanonicalValue conversions = CanonicalValue::sortedArray();
+    for (const RecordedConversion& recorded : profile.conversions) {
+        conversions.push(CanonicalValue::object()
+                             .set("field", CanonicalValue::string(recorded.field))
+                             .set("millimetres", CanonicalValue::integer(recorded.conversion.millimetres))
+                             .set("rule", CanonicalValue::integer(static_cast<int64_t>(recorded.conversion.rule)))
+                             .set("hundredths_in", CanonicalValue::integer(recorded.conversion.inches.count())));
+    }
+    return CanonicalValue::object()
+        .set("name", CanonicalValue::string(profile.name))
+        .set("usable_length_hundredths_in", CanonicalValue::integer(profile.usableLength.count()))
+        .set("usable_width_hundredths_in", CanonicalValue::integer(profile.usableWidth.count()))
+        .set("inside_height_hundredths_in", CanonicalValue::integer(profile.insideHeight.count()))
+        .set("payload_hundredths_lb", CanonicalValue::integer(profile.payload.count()))
+        .set("ul_cap_hundredths", profile.unitLoadCapHundredths ? CanonicalValue::integer(*profile.unitLoadCapHundredths)
+                                                                : CanonicalValue::null())
+        .set("conversions", std::move(conversions));
+}
+
+string capabilityFingerprint(const TrailerProfile& profile) {
+    // Every string here is a profile name; a name that is not UTF-8 still gets a distinct ID.
+    const Parsed<string> text = canonicalJson(capabilityRecord(profile));
+    return text.ok() ? sha256Hex(*text.value) : contentId({"invalid-utf8-profile", profile.name});
+}
+
 }  // namespace ob::m6

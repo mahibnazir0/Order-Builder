@@ -110,4 +110,76 @@ inline PlainDate walkedAddDays(PlainDate date, int days) {
     return date;
 }
 
+// A row as counts per footprint class, with its depth.
+struct PlainRow {
+    std::vector<long long> counts;
+    long long depth;
+};
+
+// Fewest total depth to cover exactly `demand` with rows (repeats allowed), by plain memoised
+// recursion; -1 when no cover exists.
+inline long long minimumRowDepth(const std::vector<PlainRow>& rows, const std::vector<long long>& demand) {
+    std::vector<std::vector<long long>> keys;
+    std::vector<long long> values;
+    std::function<long long(const std::vector<long long>&)> best = [&](const std::vector<long long>& remaining) -> long long {
+        if (std::all_of(remaining.begin(), remaining.end(), [](long long count) { return count == 0; })) return 0;
+        for (std::size_t index = 0; index < keys.size(); ++index) {
+            if (keys[index] == remaining) return values[index];
+        }
+        long long result = -1;
+        for (const PlainRow& row : rows) {
+            std::vector<long long> next = remaining;
+            bool usable = true;
+            for (std::size_t index = 0; index < next.size(); ++index) {
+                next[index] -= row.counts[index];
+                if (next[index] < 0) usable = false;
+            }
+            if (!usable) continue;
+            const long long rest = best(next);
+            if (rest >= 0 && (result < 0 || rest + row.depth < result)) result = rest + row.depth;
+        }
+        keys.push_back(remaining);
+        values.push_back(result);
+        return result;
+    };
+    return best(demand);
+}
+
+struct PlainRectangle {
+    long long length;
+    long long width;
+    bool rotationAllowed;
+};
+
+// True when the rectangles pack into the floor, by trying every integer position for every unit.
+// For tiny integer sizes only.
+inline bool gridPacks(const std::vector<PlainRectangle>& rectangles, long long floorLength, long long floorWidth) {
+    std::vector<std::vector<bool>> used(static_cast<std::size_t>(floorLength), std::vector<bool>(static_cast<std::size_t>(floorWidth), false));
+    std::function<bool(std::size_t)> place = [&](std::size_t index) -> bool {
+        if (index == rectangles.size()) return true;
+        for (int turn = 0; turn < (rectangles[index].rotationAllowed ? 2 : 1); ++turn) {
+            const long long along = turn ? rectangles[index].width : rectangles[index].length;
+            const long long across = turn ? rectangles[index].length : rectangles[index].width;
+            for (long long x = 0; x + along <= floorLength; ++x) {
+                for (long long y = 0; y + across <= floorWidth; ++y) {
+                    bool free = true;
+                    for (long long cx = x; cx < x + along && free; ++cx) {
+                        for (long long cy = y; cy < y + across && free; ++cy) free = !used[static_cast<std::size_t>(cx)][static_cast<std::size_t>(cy)];
+                    }
+                    if (!free) continue;
+                    for (long long cx = x; cx < x + along; ++cx) {
+                        for (long long cy = y; cy < y + across; ++cy) used[static_cast<std::size_t>(cx)][static_cast<std::size_t>(cy)] = true;
+                    }
+                    if (place(index + 1)) return true;
+                    for (long long cx = x; cx < x + along; ++cx) {
+                        for (long long cy = y; cy < y + across; ++cy) used[static_cast<std::size_t>(cx)][static_cast<std::size_t>(cy)] = false;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+    return place(0);
+}
+
 }  // namespace m6Oracles

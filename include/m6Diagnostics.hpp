@@ -20,9 +20,11 @@
 namespace ob::m6 {
 
 enum class MessageCode {
-    // Spec 12 codes named in the handover (26 of its 28; the other two are to be added from spec 12).
+    // The 28 codes of spec 12.
     E_INPUT_SCHEMA,
     E_UOM_UNSUPPORTED,
+    E_INPUT_DUPLICATE_ROW,
+    E_INPUT_CONFLICT,
     E_JOIN_MISSING,
     E_JOIN_AMBIGUOUS,
     E_STALE_REVISION,
