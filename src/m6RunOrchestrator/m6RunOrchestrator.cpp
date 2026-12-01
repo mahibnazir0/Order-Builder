@@ -30,6 +30,11 @@ public:
             if (optional<UnitError> refused = result_.ledger.open({source.sourceRowId, source.nativeUom}, source.opening)) {
                 return Parsed<RunResult>::failure(refused->field, refused->text, refused->reason);
             }
+            UnitLoadModel model = source.model;
+            model.rotationAllowed = source.rotationAllowed;
+            const Parsed<HandlingUnitsResult> units = buildHandlingUnits(
+                {source.sourceRowId, source.nativeUom, source.opening, source.available, source.due, ServiceClass::MustGo, HoldReason::Due}, model);
+            if (units.ok()) sourceUnits_[source.sourceRowId + "|" + source.nativeUom] = units.value->units;
             if (!source.otherEligibleLanes.empty()) {
                 result_.messages.push_back(Message{MessageCode::E_CROSS_LANE_SOURCE_UNAPPROVED,
                                                    source.laneId.empty() ? source.otherEligibleLanes.front() : source.laneId, nullopt,
@@ -95,14 +100,21 @@ private:
             } else if (!available) {
                 continue;
             }
-            const HandlingUnitSource unitSource{source.sourceRowId, source.nativeUom, entry->unheld, source.available, source.due,
-                                                serviceClass, serviceClass == ServiceClass::MustGo ? HoldReason::Due : HoldReason::EarlyFiller,
-                                                lane + "@" + isoText(departure)};
-            UnitLoadModel model = source.model;
-            model.rotationAllowed = source.rotationAllowed;
-            const Parsed<HandlingUnitsResult> units = buildHandlingUnits(unitSource, model);
-            if (!units.ok()) continue;
-            for (const HandlingUnitRecord& unit : units.value->units) {
+            // A source's physical units were built once from its opening; those already held are gone.
+            const auto units = sourceUnits_.find(source.sourceRowId + "|" + source.nativeUom);
+            if (units == sourceUnits_.end()) continue;
+            // Offer free units only up to the unheld quantity, so a hold that names no units (a
+            // competing claim) still bounds what the plan can take.
+            ExactQty offered = zeroQuantity;
+            for (HandlingUnitRecord unit : units->second) {
+                if (result_.ledger.isUnitHeld(unit.huId)) continue;
+                const optional<ExactQty> withUnit = offered.plus(unit.constituents.front().quantity);
+                if (!withUnit || entry->unheld < *withUnit) continue;
+                offered = *withUnit;
+                for (Constituent& part : unit.constituents) {
+                    part.serviceClass = serviceClass;
+                    part.reason = serviceClass == ServiceClass::MustGo ? HoldReason::Due : HoldReason::EarlyFiller;
+                }
                 const optional<int64_t> unitLoads = unit.cargoForm == CargoForm::NeedsMapping
                                                         ? optional<int64_t>(0)
                                                         : unitLoadHundredthsOf(unit.constituents.front().quantity, source.model.casesPerUnitLoad);
@@ -162,7 +174,7 @@ private:
     void commitWithReplans(const LaneDate& laneDate, Planned planned) {
         LaneDateOutcome outcome{laneDate, {}, {}, 0};
         while (true) {
-            if (commit(laneDate, planned, outcome)) break;
+            if (commit(laneDate, planned, outcome, outcome.replans)) break;
             result_.messages.push_back(Message{MessageCode::W_CLAIM_CONFLICT_REPLANNED, laneDate.first, laneDate.second, {},
                                                {{"replan", to_string(outcome.replans + 1)}}});
             if (outcome.replans == config_.maxReplans) {
@@ -180,29 +192,29 @@ private:
         result_.laneDates.push_back(std::move(outcome));
     }
 
-    // Holds every truck of the lane-date, or none: a stale truck releases the ones already held.
-    bool commit(const LaneDate& laneDate, const Planned& planned, LaneDateOutcome& outcome) {
-        vector<HoldOwner> held;
+    // Holds every truck of the lane-date as one ledger commit, or none: a refused commit changes no
+    // hold, no version and no candidate, so nothing from the failed attempt is visible.
+    bool commit(const LaneDate& laneDate, const Planned& planned, LaneDateOutcome& outcome, size_t attempt) {
+        vector<HoldClaim> claims;
         for (const PlannedTruck& truck : planned.plan.trucks) {
             const string id = candidateId(config_.snapshotFingerprint, laneDate.first, laneDate.second, truck.slot.slot.slotId,
                                           truck.slot.slot.position);
-            map<SourceKey, ExactQty> bySource;
+            map<SourceKey, HoldLine> bySource;
             for (const size_t index : truck.unitIndices) {
-                for (const Constituent& part : planned.request.units[index].unit.constituents) {
-                    const auto [slot, inserted] = bySource.emplace(SourceKey{part.sourceRowId, part.nativeUom}, zeroQuantity);
-                    slot->second = *slot->second.plus(part.quantity);
+                const HandlingUnitRecord& unit = planned.request.units[index].unit;
+                for (const Constituent& part : unit.constituents) {
+                    const SourceKey key{part.sourceRowId, part.nativeUom};
+                    auto [line, inserted] = bySource.emplace(key, HoldLine{key, zeroQuantity, {}});
+                    line->second.quantity = *line->second.quantity.plus(part.quantity);
+                    line->second.unitIds.push_back(unit.huId);
                 }
             }
-            vector<HoldLine> lines;
-            for (const auto& [key, quantity] : bySource) lines.push_back({key, quantity});
-            const HoldOwner owner{id, 1};
-            const CommitResult result = result_.ledger.hold(owner, laneDate.second, lines, planned.readVersion);
-            if (!result.committed) {
-                for (const HoldOwner& undo : held) result_.ledger.release(undo);
-                return false;
-            }
-            held.push_back(owner);
+            HoldClaim claim{HoldOwner{id, 1}, laneDate.second, {}};
+            for (auto& [key, line] : bySource) claim.lines.push_back(std::move(line));
+            claims.push_back(std::move(claim));
         }
+        if (config_.failCommitForTest && config_.failCommitForTest(laneDate, attempt)) return false;
+        if (!claims.empty() && !result_.ledger.holdAll(claims, planned.readVersion).committed) return false;
         for (const PlannedTruck& truck : planned.plan.trucks) {
             CandidateContent content{laneDate.first,
                                      laneDate.second,
@@ -258,6 +270,7 @@ private:
     const RunInputs& inputs_;
     const RunConfig& config_;
     RunResult result_;
+    map<string, vector<HandlingUnitRecord>> sourceUnits_;  // per source and unit, built once from the opening
     mutex eventsMutex_;
 };
 

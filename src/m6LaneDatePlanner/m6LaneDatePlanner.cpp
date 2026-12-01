@@ -3,6 +3,8 @@
 #include "m6Boundary.hpp"
 
 #include <algorithm>
+#include <map>
+#include <set>
 #include <utility>
 
 using namespace std;
@@ -53,11 +55,15 @@ public:
                     if (lastRefusal[index] == Refusal::None) placed[index] = true;
                 }
             }
-            if (truck.units.empty()) continue;
+            if (truck.units.empty()) {
+                ruleBlockedBuildings_.clear();
+                continue;
+            }
             if (truck.mixed) ++mixedTrucks_;
             plan_.trucks.push_back(PlannedTruck{slot, truck.units, Hundredths(truck.gross), truck.unitLoads, truck.floor,
                                                 fullnessOf(placed, lastRefusal)});
             raiseFullnessMessage(plan_.trucks.back());
+            ruleBlockedBuildings_.clear();
         }
         for (size_t index = 0; index < request_.units.size(); ++index) {
             if (!placed[index]) plan_.unplaced.push_back(index);
@@ -76,7 +82,11 @@ private:
             return Refusal::ProvenNoFit;
         }
         const MixVerdict mix = canShareTruck(unit.group, truck.groups, request_.segregation, mixedTrucks_, truck.mixed);
-        if (mix != MixVerdict::Allowed) return Refusal::Rule;
+        if (mix != MixVerdict::Allowed) {
+            ruleBlockedBuildings_.insert(unit.group.building);
+            for (const SegregationGroup& group : truck.groups) ruleBlockedBuildings_.insert(group.building);
+            return Refusal::Rule;
+        }
         if (unit.unit.cargoForm == CargoForm::NeedsMapping) return Refusal::Undecided;
 
         vector<size_t> trial = truck.units;
@@ -122,7 +132,13 @@ private:
 
     void raiseFullnessMessage(const PlannedTruck& truck) {
         const auto raise = [&](MessageCode code) {
-            plan_.messages.push_back(Message{code, request_.laneId, request_.departure, {}, {{"slot_id", truck.slot.slot.slotId}}});
+            map<string, string> evidence{{"slot_id", truck.slot.slot.slotId}};
+            if (code == MessageCode::W_SEGREGATION) {
+                string buildings;
+                for (const string& building : ruleBlockedBuildings_) buildings += (buildings.empty() ? "" : ",") + building;
+                evidence["buildings"] = buildings;
+            }
+            plan_.messages.push_back(Message{code, request_.laneId, request_.departure, {}, std::move(evidence)});
         };
         switch (truck.fullness) {
             case FullnessLabel::NotFullNoGoodsLeft: raise(MessageCode::W_NOT_FULL_NO_GOODS_LEFT); break;
@@ -136,6 +152,7 @@ private:
     bool withFiller_;
     size_t mixedTrucks_ = 0;
     bool timeLimitHit_ = false;
+    set<string> ruleBlockedBuildings_;  // buildings kept apart on the current truck
     LaneDatePlan plan_;
 };
 

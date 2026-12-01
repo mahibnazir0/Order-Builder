@@ -2,6 +2,8 @@
 // ============================================================================
 // m6RunOrchestrator.hpp - MOD-64: the whole run, wave by departure date (ALLOC-01, LEDG-02, spec 6.2).
 //
+// Each source's physical handling units are built once from its opening, so a source split across
+// departures keeps the same unit IDs; a lane-date offers only the units no active hold names.
 // Departure dates are planned earliest first, so a source offered to an earlier date is gone for a
 // later one. Inside a wave every lane-date plans in parallel against the ledger after the earlier
 // waves; commits then go one at a time in lane order (a technical order, not a business priority),
@@ -55,6 +57,9 @@ struct RunConfig {
     FloorConfig floor;
     // Test seam: runs after a lane-date has planned and before it commits, to inject a competing hold.
     std::function<void(const LaneDate&, RunLedger&)> beforeCommitForTest;
+    // Test seam: true makes the commit of that lane-date's attempt fail after its trucks are
+    // prepared, with no hold added, as a late claim failure would.
+    std::function<bool(const LaneDate&, std::size_t attempt)> failCommitForTest;
 };
 
 struct NotHeld {

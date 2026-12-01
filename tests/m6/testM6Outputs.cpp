@@ -261,7 +261,7 @@ TEST_CASE("UT-92-06: every output carries a schema_version") {
 
 TEST_CASE("UT-92-07: the UFX-7D semantic hash is the same on every compiler") {
     // Recorded on AppleClang 21; the GCC, Clang and MSVC builds in CI must reproduce it.
-    CHECK(outputsFor(m6Fixtures::holiday7D()).hash() == "376be2476ad3eb9d6ffcc6199935b636b861fcb211ae54a4b2c5d0c37f547e88");
+    CHECK(outputsFor(m6Fixtures::holiday7D()).hash() == "71e8816bc26279a8da7e50ab89b8eb5d79e5174f136e40a2af78ea60184df1be");
 }
 
 TEST_CASE("UT-13-01: with no default parameter the run records DEFAULT_PARAMETER_UNKNOWN") {
