@@ -3,10 +3,13 @@
 #include "m6Authorization.hpp"
 #include "m6Fixtures.hpp"
 #include "m6LegacyDay.hpp"
+#include "m6RunOrchestrator.hpp"
 #include "m6SevenDayView.hpp"
 
 #include <algorithm>
+#include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace std;
@@ -67,47 +70,47 @@ TEST_CASE("UT-21-01: dates both requested and CTL-eligible are authorized") {
     const AuthorizationResult result = authorized(ufxCal());
     CHECK(statusOf(result, "L1", friday) == DateStatus::Authorized);
     CHECK(statusOf(result, "L1", plusDays(1)) == DateStatus::Authorized);
-    CHECK(result.authorized.size() == 2);
 }
 
-TEST_CASE("UT-21-02: a requested date CTL does not allow is CALENDAR_UNRESOLVED with E_CALENDAR_CONFLICT") {
+TEST_CASE("UT-21-02: a requested date outside the CTL window is AUTHORIZED, the relation kept as evidence, no conflict") {
     const AuthorizationResult result = authorized(ufxCal());
-    CHECK(statusOf(result, "L1", plusDays(2)) == DateStatus::CalendarUnresolved);
-    CHECK(result.authorized.count({"L1", plusDays(2)}) == 0);
-    const auto conflict = find_if(result.messages.begin(), result.messages.end(),
-                                  [](const Message& message) { return message.code == MessageCode::E_CALENDAR_CONFLICT; });
-    REQUIRE(conflict != result.messages.end());
-    CHECK(conflict->lane == "L1");
-    CHECK(conflict->date == plusDays(2));
-    CHECK(conflict->evidence.at("requested_source") == "UFX-CAL requested dates");
-    CHECK(conflict->evidence.at("ctl_dates_checked") == "3");
+    CHECK(statusOf(result, "L1", plusDays(2)) == DateStatus::Authorized);
+    CHECK(result.authorized.count({"L1", plusDays(2)}) == 1);
+    CHECK(countOf(result.messages, MessageCode::E_CALENDAR_CONFLICT) == 0);
+    REQUIRE(countOf(result.messages, MessageCode::X_OUTSIDE_LEVEL_LOAD_WINDOW) == 1);
+    for (const LaneDateStatus& status : result.statuses) CHECK(status.outsideLevelLoadWindow == (status.date == plusDays(2)));
+    CHECK(codeSpec(MessageCode::X_OUTSIDE_LEVEL_LOAD_WINDOW).severity == Severity::Info);
 }
 
 TEST_CASE("UT-21-03: a CTL-eligible date not requested is NOT_REQUESTED, an Info and not a conflict") {
     const AuthorizationResult result = authorized(ufxCal());
     CHECK(statusOf(result, "L1", plusDays(3)) == DateStatus::NotRequested);
+    CHECK(result.authorized.count({"L1", plusDays(3)}) == 0);
     CHECK(countOf(result.messages, MessageCode::I_CTL_ELIGIBLE_NOT_REQUESTED) == 1);
-    CHECK(countOf(result.messages, MessageCode::E_CALENDAR_CONFLICT) == 1);
+    CHECK(countOf(result.messages, MessageCode::E_CALENDAR_CONFLICT) == 0);
 }
 
-TEST_CASE("UT-21-04: neither the client nor CTL wins the Sunday conflict") {
+TEST_CASE("UT-21-04: CTL neither removes the requested Sunday nor adds the unrequested Monday") {
     const AuthorizationResult result = authorized(ufxCal());
-    CHECK(statusOf(result, "L1", plusDays(2)) == DateStatus::CalendarUnresolved);
-    CHECK(result.authorized.count({"L1", plusDays(2)}) == 0);
-    for (const char* policy : {"CLIENT_WINS", "CTL_WINS"}) {
+    CHECK(result.authorized == LaneDateSet{{"L1", friday}, {"L1", plusDays(1)}, {"L1", plusDays(2)}});
+    CalendarInputs narrowed = ufxCal();
+    narrowed.ctlEligible["L1"] = {friday};
+    CHECK(authorized(narrowed).authorized == result.authorized);
+    CalendarInputs widened = ufxCal();
+    for (int day = 0; day < 7; ++day) widened.ctlEligible["L1"].insert(plusDays(day));
+    CHECK(authorized(widened).authorized == result.authorized);
+}
+
+TEST_CASE("UT-21-05: any policy but FOLLOW_REQUESTED_DEPARTURES refuses the run, the retired one included") {
+    for (const char* policy : {"NONE_REPORT_CONFLICT", "CLIENT_WINS", "CTL_WINS", ""}) {
         CalendarInputs inputs = ufxCal();
         inputs.policy = policy;
-        CHECK_FALSE(authorize(inputs).ok());
+        const Parsed<AuthorizationResult> result = authorize(inputs);
+        CAPTURE(policy);
+        REQUIRE_FALSE(result.ok());
+        CHECK(result.error->field == "calendar_policy");
+        CHECK(result.error->reason.find("X_CONFIGURATION_REFUSED") == 0);
     }
-}
-
-TEST_CASE("UT-21-05: an unknown policy value refuses the run") {
-    CalendarInputs inputs = ufxCal();
-    inputs.policy = "SOMETHING_ELSE";
-    const Parsed<AuthorizationResult> result = authorize(inputs);
-    REQUIRE_FALSE(result.ok());
-    CHECK(result.error->field == "calendar_precedence_policy");
-    CHECK(result.error->reason.find("X_CONFIGURATION_REFUSED") == 0);
 }
 
 TEST_CASE("UT-21-06: weekend dates requested and eligible are authorized") {
@@ -123,8 +126,7 @@ TEST_CASE("UT-21-07: an ordinary Wednesday authorizes only the requested Friday"
     CalendarInputs inputs;
     inputs.requested["L1"] = {friday};
     inputs.ctlEligible["L1"] = {friday};
-    const AuthorizationResult result = authorized(inputs);
-    CHECK(result.authorized == LaneDateSet{{"L1", friday}});
+    CHECK(authorized(inputs).authorized == LaneDateSet{{"L1", friday}});
 }
 
 TEST_CASE("UT-21-08: a holiday Wednesday authorizes Fri, Sat, Sun and Mon, and nothing on Tue to Thu") {
@@ -136,21 +138,33 @@ TEST_CASE("UT-21-08: a holiday Wednesday authorizes Fri, Sat, Sun and Mon, and n
     for (int day = 4; day < 7; ++day) CHECK(statusOf(result, "L1", plusDays(day)) == DateStatus::NotRequested);
 }
 
-TEST_CASE("UT-21-09: cargo due on a CALENDAR_UNRESOLVED date is reported with that reason") {
-    const AuthorizationResult result = authorized(ufxCal());
-    const vector<UnservedRow> unserved =
-        unservedByCalendar(result, {{"S-SUN", "L1", plusDays(2)}, {"S-FRI", "L1", friday}, {"S-MON", "L1", plusDays(3)}});
-    REQUIRE(unserved.size() == 1);
-    CHECK(unserved.front().sourceRowId == "S-SUN");
-    CHECK(unserved.front().reason == "CALENDAR_UNRESOLVED");
+TEST_CASE("UT-21-09: required cargo due on a requested date outside the CTL window is planned there") {
+    RunInputs inputs = m6Fixtures::holiday7D();
+    const Parsed<RunResult> run = runPlan(inputs, m6Fixtures::config7D());
+    REQUIRE(run.ok());
+    bool sundayPlanned = false;
+    for (const LaneDateOutcome& outcome : run.value->laneDates) {
+        sundayPlanned = sundayPlanned || (outcome.laneDate.first == "L3" && outcome.laneDate.second == plusDays(2) && outcome.candidates.size() == 1);
+    }
+    CHECK(sundayPlanned);
+    CHECK(run.value->ledger.entry({"C-003", "CS"})->unheld.isZero());
 }
 
-TEST_CASE("UT-21-10: legacy mode authorizes the run-wide CTL window and never raises a calendar conflict") {
-    const CtlWindow window{CalendarDate{2026, 11, 25}, friday, plusDays(4), false};
-    const AuthorizationResult result = authorizeLegacy(window, {"L2", "L1", "L1"});
-    CHECK(result.authorized.size() == 10);
-    CHECK(result.messages.empty());
-    for (const LaneDateStatus& status : result.statuses) CHECK(status.status == DateStatus::Authorized);
+TEST_CASE("UT-21-10: legacy mode keeps every valid booking's slots, outside the CTL window too, and reports M5's skip") {
+    m6LegacyDay::Day day;
+    day.bookings = {m6LegacyDay::booking("2026-11-26", "1"), m6LegacyDay::booking("2026-11-28", "1"), m6LegacyDay::booking("2026-12-02", "2")};
+    const LegacySnapshot snapshot = m6LegacyDay::freeze("legacyWindow", day);
+    const SlotResult slots = *buildSlots(snapshot, {}).value;
+    CHECK(slots.slots.size() == 4);
+    REQUIRE(slots.m5Book);
+    CHECK(slots.m5Book->reservations.size() == 1);
+    CHECK(countOf(slots.messages, MessageCode::X_KNOWN_M5_DIFFERENCE) == 2);
+    CHECK(countOf(slots.messages, MessageCode::E_CALENDAR_CONFLICT) == 0);
+    const AuthorizationResult legacy = authorizeLegacy(*slots.ctlWindow, slots.slots);
+    CHECK(legacy.authorized.size() == 3);
+    for (const LaneDateStatus& status : legacy.statuses) {
+        if (status.status == DateStatus::Authorized) CHECK(status.outsideLevelLoadWindow == (status.date != plusDays(1)));
+    }
 }
 
 TEST_CASE("UT-21-11: with no requested dates nothing is authorized and every CTL date is NOT_REQUESTED") {
@@ -162,45 +176,123 @@ TEST_CASE("UT-21-11: with no requested dates nothing is authorized and every CTL
 }
 
 TEST_CASE("UT-21-12: real ship-date field and Wednesday inputs" * doctest::skip() *
-          doctest::description("SKIP: blocked by A2 - CTL fields and real departures not verified")) {
-    FAIL("blocked by A2 - CTL fields and real departures not verified");
+          doctest::description("SKIP: blocked by A2 - production confirmation of the calendar policy")) {
+    FAIL("blocked by A2 - production confirmation of the calendar policy");
 }
 
-TEST_CASE("UT-21-13: an approved precedence rule" * doctest::skip() * doctest::description("SKIP: blocked by A2 - no precedence rule approved")) {
-    FAIL("blocked by A2 - no precedence rule approved");
+TEST_CASE("UT-21-13: production confirmation of the calendar policy" * doctest::skip() *
+          doctest::description("SKIP: blocked by A2 - deployed handling outside LEVEL_LOAD not verified")) {
+    FAIL("blocked by A2 - deployed handling outside LEVEL_LOAD not verified");
 }
 
-TEST_CASE("UT-21-14: UFX-7D-CAL holds a conflict and a not-requested date in one run") {
+TEST_CASE("UT-21-14: UFX-7D-CAL authorizes L3 D+2 with its CTL exclusion as evidence, and leaves L1 D+4 unrequested") {
     const AuthorizationResult result = authorized(ufx7dCal());
-    CHECK(statusOf(result, "L3", plusDays(2)) == DateStatus::CalendarUnresolved);
+    CHECK(statusOf(result, "L3", plusDays(2)) == DateStatus::Authorized);
     CHECK(statusOf(result, "L1", plusDays(4)) == DateStatus::NotRequested);
-    CHECK(result.authorized == LaneDateSet{{"L1", friday}, {"L1", plusDays(3)}, {"L2", plusDays(1)}});
-    CHECK(countOf(result.messages, MessageCode::E_CALENDAR_CONFLICT) == 1);
+    CHECK(result.authorized == LaneDateSet{{"L1", friday}, {"L1", plusDays(3)}, {"L2", plusDays(1)}, {"L3", plusDays(2)}});
+    CHECK(countOf(result.messages, MessageCode::X_OUTSIDE_LEVEL_LOAD_WINDOW) == 1);
     CHECK(countOf(result.messages, MessageCode::I_CTL_ELIGIBLE_NOT_REQUESTED) == 1);
-    const vector<UnservedRow> unserved = unservedByCalendar(result, {{"C-003", "L3", plusDays(2)}, {"B-001", "L2", plusDays(1)}});
-    REQUIRE(unserved.size() == 1);
-    CHECK(unserved.front().sourceRowId == "C-003");
+    const Parsed<RunResult> run = runPlan(m6Fixtures::holiday7D(), m6Fixtures::config7D());
+    REQUIRE(run.ok());
+    CHECK(run.value->ledger.entry({"C-003", "CS"})->heldTotal == m6Fixtures::cases("30"));
 }
 
-TEST_CASE("UT-21-15: one booking gets its slot under legacy authority and none under the explicit resolver") {
+TEST_CASE("UT-21-15: one valid booking keeps its slot under both calendar authorities") {
     m6LegacyDay::Day day;
     day.demandRows = {m6LegacyDay::strRow("C-003", "UFX-PROD", "2026-11-29", "30")};
     day.bookings = {m6LegacyDay::booking("2026-11-29", "1")};
     const LegacySnapshot snapshot = m6LegacyDay::freeze("twoAuthorities", day);
+    const SlotResult slots = *buildSlots(snapshot, {}).value;
+    REQUIRE(slots.slots.size() == 1);
     const string lane = laneIdOf("2027", "2528", "TL");
-    const CtlWindow window = *ctlWindow(snapshot.demand.ctl, snapshot.runDate).value;
-    const AuthorizationResult legacy = authorizeLegacy(window, {lane});
-    CHECK(buildSlots(snapshot, {}, legacy.authorized).value->slots.size() == 1);
-
+    CHECK(authorizeLegacy(*slots.ctlWindow, slots.slots).authorized.count({lane, plusDays(2)}) == 1);
     CalendarInputs explicitInputs;
     explicitInputs.requested[lane] = {plusDays(2)};
     explicitInputs.ctlEligible[lane] = {friday};
     const AuthorizationResult explicitResult = authorized(explicitInputs);
-    CHECK(statusOf(explicitResult, lane, plusDays(2)) == DateStatus::CalendarUnresolved);
-    CHECK(buildSlots(snapshot, {}, explicitResult.authorized).value->slots.empty());
+    CHECK(statusOf(explicitResult, lane, plusDays(2)) == DateStatus::Authorized);
+    CHECK(countOf(explicitResult.messages, MessageCode::X_OUTSIDE_LEVEL_LOAD_WINDOW) == 1);
     m6LegacyDay::Day unbooked = day;
     unbooked.bookings = {};
-    CHECK(buildSlots(m6LegacyDay::freeze("noBooking", unbooked), {}, legacy.authorized).value->slots.empty());
+    CHECK(buildSlots(m6LegacyDay::freeze("noBooking", unbooked), {}).value->slots.empty());
+}
+
+TEST_CASE("UT-21-16: UFX-7D-HOLWIN - trucks booked before the holiday window keep their slots and their cargo is planned") {
+    // Run Wednesday 2026-11-25; dated CTL window +6..+7 (1-2 Dec); L1 booked 3 trucks on +5 and 2 on +6.
+    m6LegacyDay::Day day;
+    day.ctlRows = {R"({"ZDATE":"2026-11-25","ZDAY":"","LEVEL_LOAD_START":6,"LEVEL_LOAD_END":7,"AUTO_O2":2})"};
+    day.bookings = {m6LegacyDay::booking("2026-11-30", "3"), m6LegacyDay::booking("2026-12-01", "2")};
+    day.demandRows = {m6LegacyDay::strRow("R1", "UFX-PROD", "2026-11-30", "100")};
+    const LegacySnapshot snapshot = m6LegacyDay::freeze("holwin", day);
+    const SlotResult slots = *buildSlots(snapshot, {}).value;
+    const string lane = laneIdOf("2027", "2528", "TL");
+    size_t onFifth = 0;
+    size_t onSixth = 0;
+    for (const Slot& slot : slots.slots) (slot.date == CalendarDate{2026, 11, 30} ? onFifth : onSixth)++;
+    CHECK(onFifth == 3);
+    CHECK(onSixth == 2);
+    REQUIRE(slots.m5Book);
+    CHECK(slots.m5Book->reservedTrucks == 2);
+    CHECK(countOf(slots.messages, MessageCode::X_KNOWN_M5_DIFFERENCE) == 1);
+
+    CalendarInputs explicitInputs;
+    explicitInputs.requested[lane] = {CalendarDate{2026, 11, 30}, CalendarDate{2026, 12, 1}};
+    explicitInputs.ctlEligible[lane] = {CalendarDate{2026, 12, 1}, CalendarDate{2026, 12, 2}};
+    CHECK(authorized(explicitInputs).authorized.size() == 2);
+    CHECK(authorizeLegacy(*slots.ctlWindow, slots.slots).authorized == authorized(explicitInputs).authorized);
+
+    RunInputs inputs{{m6Fixtures::planSources7D().front()}, {}, "PlaceHolder bookings"};
+    inputs.sources[0].available = CalendarDate{2026, 11, 30};
+    inputs.sources[0].due = CalendarDate{2026, 11, 30};
+    for (const Slot& slot : slots.slots) {
+        PlannedSlot planned{slot, m6Fixtures::profile7D(), capabilityFingerprint(m6Fixtures::profile7D())};
+        planned.slot.laneId = "L1";
+        inputs.slots.push_back(planned);
+    }
+    const Parsed<RunResult> run = runPlan(inputs, m6Fixtures::config7D());
+    REQUIRE(run.ok());
+    CHECK(run.value->ledger.entry({"A-001", "CS"})->unheld.isZero());
+}
+
+TEST_CASE("UT-21-17: AUTO_O2 and the level-loading window never change the six booked slots") {
+    const auto slotsWith = [](int start, int end, int autoO2) {
+        m6LegacyDay::Day day;
+        day.ctlRows = {R"({"ZDATE":"2026-11-25","ZDAY":"","LEVEL_LOAD_START":)" + to_string(start) + R"(,"LEVEL_LOAD_END":)" +
+                       to_string(end) + R"(,"AUTO_O2":)" + to_string(autoO2) + "}"};
+        day.bookings = {m6LegacyDay::booking("2026-11-30", "3"), m6LegacyDay::booking("2026-12-01", "2"), m6LegacyDay::booking("2026-12-03", "1")};
+        return buildSlots(m6LegacyDay::freeze("auto" + to_string(start) + "_" + to_string(autoO2), day), {}).value->slots;
+    };
+    const vector<Slot> reference = slotsWith(6, 7, 1);
+    REQUIRE(reference.size() == 6);
+    set<CalendarDate> dates;
+    for (const Slot& slot : reference) dates.insert(slot.date);
+    CHECK(dates == set<CalendarDate>{CalendarDate{2026, 11, 30}, CalendarDate{2026, 12, 1}, CalendarDate{2026, 12, 3}});
+    for (const tuple<int, int, int>& variant : vector<tuple<int, int, int>>{{6, 7, 25}, {6, 7, 50}, {5, 6, 1}}) {
+        const vector<Slot> varied = slotsWith(get<0>(variant), get<1>(variant), get<2>(variant));
+        CAPTURE(get<2>(variant));
+        REQUIRE(varied.size() == reference.size());
+        for (size_t index = 0; index < varied.size(); ++index) {
+            CHECK(varied[index].slotId == reference[index].slotId);
+            CHECK(varied[index].date == reference[index].date);
+        }
+    }
+    // The +8 slot stays authorized while its cargo, available +9, is not held: no empty truck is sent.
+    RunInputs inputs{{m6Fixtures::planSources7D().front()}, {}, "PlaceHolder bookings"};
+    inputs.sources[0].due = CalendarDate{2026, 12, 3};
+    inputs.sources[0].available = CalendarDate{2026, 12, 4};
+    PlannedSlot eighth{reference.back(), m6Fixtures::profile7D(), capabilityFingerprint(m6Fixtures::profile7D())};
+    eighth.slot.laneId = "L1";
+    inputs.slots = {eighth};
+    const Parsed<RunResult> run = runPlan(inputs, m6Fixtures::config7D());
+    REQUIRE(run.ok());
+    REQUIRE(run.value->laneDates.size() == 1);
+    CHECK(run.value->laneDates[0].candidates.empty());
+    CHECK(run.value->ledger.entry({"A-001", "CS"})->unheld == m6Fixtures::cases("80"));
+}
+
+TEST_CASE("UT-21-18: missing or invalid CTL evidence and the run disposition" * doctest::skip() *
+          doctest::description("SKIP: blocked by engineering - run disposition for invalid CTL not defined")) {
+    FAIL("blocked by engineering - run disposition for invalid CTL not defined");
 }
 
 TEST_CASE("UT-23-01: the seven dates run Friday to Thursday, empty days included") {

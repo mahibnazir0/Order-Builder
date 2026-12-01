@@ -36,6 +36,15 @@ inline std::string booking(const std::string& date, const std::string& loads, co
            R"(","DATTO_TA":")" + date + R"(","ZZNA_EQUIP_SIZE":"53F","NO_OF_LOADS":)" + loads + R"(,"EBELN":""})";
 }
 
+// A booking row with every field given: departure, arrival, count, ship condition, equipment.
+inline std::string bookingRow(const std::string& departure, const std::string& arrival, const std::string& loads,
+                              const std::string& condition = "TL", const std::string& equipment = "53F",
+                              const std::string& extraField = "") {
+    return R"({"LOCFRNO":"2027","LOCTONO":"2528","SHIP_COND":")" + condition + R"(","DATFR_TA":")" + departure +
+           R"(","DATTO_TA":")" + arrival + R"(","ZZNA_EQUIP_SIZE":")" + equipment + R"(","NO_OF_LOADS":)" + loads +
+           R"(,"EBELN":"")" + extraField + "}";
+}
+
 inline std::string joined(const std::vector<std::string>& parts) {
     std::string text;
     for (std::size_t index = 0; index < parts.size(); ++index) text += (index ? "," : "") + parts[index];

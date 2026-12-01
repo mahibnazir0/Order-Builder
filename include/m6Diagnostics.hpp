@@ -55,6 +55,10 @@ enum class MessageCode {
     X_CONFIGURATION_REFUSED,
     X_LEGACY_ROW_EXCLUDED,
     X_REPLAN_LIMIT_REACHED,
+    X_BOOKING_SKIPPED,
+    X_KNOWN_M5_DIFFERENCE,
+    X_OUTSIDE_LEVEL_LOAD_WINDOW,
+    X_PALLET_ASSIGNMENT_UNKNOWN,
 };
 
 enum class Severity { Error, Warning, Info };

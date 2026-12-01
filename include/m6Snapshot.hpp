@@ -10,6 +10,7 @@
 
 #include "demand_types.hpp"
 #include "joiner.hpp"
+#include "m6DefaultParameter.hpp"
 #include "m6Units.hpp"
 #include "placeholder_types.hpp"
 #include "product_importer.hpp"
@@ -34,6 +35,9 @@ struct LegacyConfig {
     ob::ReservationBookSettings reservations{"53F", {"53F"}};
     std::vector<std::string> palletPreference = ob::Joiner::default_pallet_preference();
     int pullForwardDays = 10;  // M5's run-wide limit
+    // The UI default parameter, once known (A1). Pallet-selection settings above are separate and
+    // never stand in for it.
+    std::optional<DefaultParameterInput> defaultParameter;
 };
 
 struct InputFileRecord {
@@ -56,8 +60,9 @@ struct LegacySnapshot {
     ob::PlaceholderLoadResult placeholders;
 };
 
-// SHA-256 of the configuration a run reads; floating-point settings are recorded in exact
-// hexadecimal text, never as numbers.
+// SHA-256 of the configuration a run reads, the default-parameter record included, so a changed
+// value changes the snapshot fingerprint and invalidates evidence tied to it. Floating-point
+// settings are recorded in exact hexadecimal text, never as numbers.
 std::string legacyConfigFingerprint(const LegacyConfig& config);
 
 // Refuses an unreadable file, a file M5's reader refuses, a REQUEST_ID M5 cannot date, and a

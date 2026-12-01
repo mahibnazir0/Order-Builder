@@ -74,6 +74,14 @@ const vector<CodeSpec> registry = {
      "row quarantined with the M5 validator's reason", true},
     {MessageCode::X_REPLAN_LIMIT_REACHED, "X_REPLAN_LIMIT_REACHED", error, true, true, false,
      "lane-date left unplanned after the bounded replans", true},
+    {MessageCode::X_BOOKING_SKIPPED, "X_BOOKING_SKIPPED", warning, false, false, true,
+     "booking adds no slot; its business reason is reported", true},
+    {MessageCode::X_KNOWN_M5_DIFFERENCE, "X_KNOWN_M5_DIFFERENCE", info, true, true, true,
+     "M5 skips this booking by its CTL window; M6 keeps its slots", true},
+    {MessageCode::X_OUTSIDE_LEVEL_LOAD_WINDOW, "X_OUTSIDE_LEVEL_LOAD_WINDOW", info, true, true, false,
+     "evidence only: requested departure outside the level-loading window", true},
+    {MessageCode::X_PALLET_ASSIGNMENT_UNKNOWN, "X_PALLET_ASSIGNMENT_UNKNOWN", error, false, false, true,
+     "line quarantined; never re-assigned by divisibility", true},
 };
 
 auto dateKey(const optional<CalendarDate>& date) {

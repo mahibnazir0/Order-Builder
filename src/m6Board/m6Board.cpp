@@ -13,7 +13,6 @@ namespace {
 const char* statusText(DateStatus status) {
     switch (status) {
         case DateStatus::Authorized: return "AUTHORIZED";
-        case DateStatus::CalendarUnresolved: return "CALENDAR_UNRESOLVED";
         case DateStatus::NotRequested: return "NOT_REQUESTED";
     }
     return "NOT_AUTHORIZED";
@@ -71,8 +70,8 @@ Board buildBoard(const RunResult& run, const RunInputs& inputs, const Authorizat
     board.header.runId = run.store.runId();
     board.header.runDate = view.runDate;
     board.header.dateSource = dateSource;
-    board.header.calendarConflicts = 0;
-    for (const Message& message : statuses.messages) board.header.calendarConflicts += message.code == MessageCode::E_CALENDAR_CONFLICT;
+    board.header.requestedOutsideLevelLoadWindow = 0;
+    for (const LaneDateStatus& status : statuses.statuses) board.header.requestedOutsideLevelLoadWindow += status.outsideLevelLoadWindow;
     board.header.authorizedSlots = inputs.slots.size();
     board.header.usedSlots = 0;
     board.header.heldUnitLoadHundredths = 0;
@@ -93,9 +92,11 @@ Board buildBoard(const RunResult& run, const RunInputs& inputs, const Authorizat
 
     for (const string& lane : lanes) {
         for (const CalendarDate date : board.dates) {
-            BoardRow row{lane, date, "NOT_AUTHORIZED", 0, 0, 0, "no truck invented", "-"};
+            BoardRow row{lane, date, "NOT_AUTHORIZED", false, 0, 0, 0, "no truck invented", "-"};
             for (const LaneDateStatus& status : statuses.statuses) {
-                if (status.laneId == lane && status.date == date) row.status = statusText(status.status);
+                if (status.laneId != lane || status.date != date) continue;
+                row.status = statusText(status.status);
+                row.outsideLevelLoadWindow = status.outsideLevelLoadWindow;
             }
             if (row.status == "AUTHORIZED") {
                 for (const PlannedSlot& slot : inputs.slots) row.slots += slot.slot.laneId == lane && slot.slot.date == date;
@@ -128,11 +129,13 @@ string renderBoardText(const Board& board) {
     text << "PROVISIONAL DISPATCH BOARD - display only, authorizes nothing\n"
          << "run " << board.header.runId << ", run date " << isoText(board.header.runDate) << " (" << weekdayName(board.header.runDate)
          << "), date source " << board.header.dateSource << "\n"
-         << "calendar conflicts " << board.header.calendarConflicts << ", authorized slots " << board.header.authorizedSlots
+ << "requested dates outside the level-loading window (evidence only) " << board.header.requestedOutsideLevelLoadWindow
+         << ", authorized slots " << board.header.authorizedSlots
          << ", used slots " << board.header.usedSlots << ", held " << hundredthsText(board.header.heldUnitLoadHundredths)
          << " UL, not held " << hundredthsText(board.header.notHeldUnitLoadHundredths) << " UL\n";
     for (const BoardRow& row : board.rows) {
-        text << row.laneId << ' ' << isoText(row.date) << ' ' << row.status << " slots " << row.slots << " due "
+ text << row.laneId << ' ' << isoText(row.date) << ' ' << row.status
+             << (row.outsideLevelLoadWindow ? " (outside level-loading window)" : "") << " slots " << row.slots << " due "
              << hundredthsText(row.dueHeldHundredths) << " UL early " << hundredthsText(row.earlyHeldHundredths) << " UL | " << row.result
              << " | T3 " << row.t3 << "\n";
     }

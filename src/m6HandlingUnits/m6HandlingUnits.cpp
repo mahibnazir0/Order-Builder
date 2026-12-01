@@ -69,17 +69,17 @@ Parsed<HandlingUnitsResult> buildHandlingUnits(const HandlingUnitSource& source,
     while (!(remaining < *perUnit.value)) {
         result.units.push_back(HandlingUnitRecord{unitId(index++), CargoForm::WholeUnitLoad, {constituent(*perUnit.value)},
                                                   model.footprintLength, model.footprintWidth, model.height, Hundredths(*unitGross),
-                                                  Hundredths(tare), deckCount, model.cri, model.rotationAllowed});
+                                                  Hundredths(tare), deckCount, model.cri, model.rotationAllowed, model.palletCode});
         remaining = *remaining.minus(*perUnit.value);
     }
     if (!remaining.isZero()) {
-        // M5's partial model: a whole pallet position at full height, weight scaled by the fraction.
-        const optional<int64_t> gross = scaledUp(remaining, *unitGross, model.casesPerUnitLoad);
-        const optional<int64_t> partTare = scaledUp(remaining, tare, model.casesPerUnitLoad);
-        if (!gross || !partTare) return refuse("weight", "out of range");
+        // A whole pallet position at full height: the cases weighed by count, plus a whole deck.
+        const optional<int64_t> casesGross = scaledUp(remaining, model.caseWeight.count(), 1);
+        const optional<int64_t> gross = casesGross ? checkedAdd(*casesGross, tare) : nullopt;
+        if (!gross) return refuse("weight", "out of range");
         result.units.push_back(HandlingUnitRecord{unitId(index), CargoForm::PartialUnitLoadOnDeck, {constituent(remaining)},
                                                   model.footprintLength, model.footprintWidth, model.height, Hundredths(*gross),
-                                                  Hundredths(*partTare), deckCount, model.cri, model.rotationAllowed});
+                                                  Hundredths(tare), deckCount, model.cri, model.rotationAllowed, model.palletCode});
     }
     return Parsed<HandlingUnitsResult>::success(std::move(result));
 }

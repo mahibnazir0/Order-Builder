@@ -7,9 +7,9 @@ using namespace std;
 namespace ob::m6 {
 
 Parsed<AuthorizationResult> authorize(const CalendarInputs& inputs) {
-    if (inputs.policy != "NONE_REPORT_CONFLICT") {
-        return Parsed<AuthorizationResult>::failure("calendar_precedence_policy", inputs.policy,
-                                                    "X_CONFIGURATION_REFUSED: only NONE_REPORT_CONFLICT is implemented");
+    if (inputs.policy != followRequestedDepartures) {
+        return Parsed<AuthorizationResult>::failure("calendar_policy", inputs.policy,
+                                                    "X_CONFIGURATION_REFUSED: only FOLLOW_REQUESTED_DEPARTURES is implemented");
     }
     set<string> lanes;
     for (const auto& [lane, dates] : inputs.requested) lanes.insert(lane);
@@ -25,18 +25,16 @@ Parsed<AuthorizationResult> authorize(const CalendarInputs& inputs) {
         set<CalendarDate> dates = requested;
         dates.insert(eligible.begin(), eligible.end());
         for (const CalendarDate date : dates) {
-            const bool isRequested = requested.count(date) > 0;
-            const bool isEligible = eligible.count(date) > 0;
-            if (isRequested && isEligible) {
-                result.statuses.push_back({lane, date, DateStatus::Authorized});
+            const bool insideWindow = eligible.count(date) > 0;
+            if (requested.count(date) > 0) {
+                result.statuses.push_back({lane, date, DateStatus::Authorized, !insideWindow});
                 result.authorized.insert({lane, date});
-            } else if (isRequested) {
-                result.statuses.push_back({lane, date, DateStatus::CalendarUnresolved});
-                result.messages.push_back(Message{MessageCode::E_CALENDAR_CONFLICT, lane, date, {},
-                                                  {{"requested_source", inputs.requestedSource},
-                                                   {"ctl_dates_checked", to_string(eligible.size())}}});
+                if (!insideWindow) {
+                    result.messages.push_back(Message{MessageCode::X_OUTSIDE_LEVEL_LOAD_WINDOW, lane, date, {},
+                                                      {{"requested_source", inputs.requestedSource}}});
+                }
             } else {
-                result.statuses.push_back({lane, date, DateStatus::NotRequested});
+                result.statuses.push_back({lane, date, DateStatus::NotRequested, false});
                 result.messages.push_back(Message{MessageCode::I_CTL_ELIGIBLE_NOT_REQUESTED, lane, date, {}, {}});
             }
         }
@@ -44,31 +42,14 @@ Parsed<AuthorizationResult> authorize(const CalendarInputs& inputs) {
     return Parsed<AuthorizationResult>::success(std::move(result));
 }
 
-AuthorizationResult authorizeLegacy(const CtlWindow& window, const vector<string>& laneIds) {
-    vector<string> lanes = laneIds;
-    sort(lanes.begin(), lanes.end());
-    lanes.erase(unique(lanes.begin(), lanes.end()), lanes.end());
-    AuthorizationResult result;
-    for (const string& lane : lanes) {
-        for (const CalendarDate date : window.eligibleDates()) {
-            result.statuses.push_back({lane, date, DateStatus::Authorized});
-            result.authorized.insert({lane, date});
-        }
+AuthorizationResult authorizeLegacy(const CtlWindow& window, const vector<Slot>& bookedSlots) {
+    CalendarInputs inputs;
+    inputs.requestedSource = "PlaceHolder bookings";
+    for (const Slot& slot : bookedSlots) {
+        inputs.requested[slot.laneId].insert(slot.date);
+        for (const CalendarDate date : window.eligibleDates()) inputs.ctlEligible[slot.laneId].insert(date);
     }
-    return result;
-}
-
-vector<UnservedRow> unservedByCalendar(const AuthorizationResult& result, const vector<DueRow>& rows) {
-    LaneDateSet unresolved;
-    for (const LaneDateStatus& status : result.statuses) {
-        if (status.status == DateStatus::CalendarUnresolved) unresolved.insert({status.laneId, status.date});
-    }
-    vector<UnservedRow> unserved;
-    for (const DueRow& row : rows) {
-        if (unresolved.count({row.laneId, row.due}) > 0) unserved.push_back({row.sourceRowId, "CALENDAR_UNRESOLVED"});
-    }
-    sort(unserved.begin(), unserved.end(), [](const UnservedRow& left, const UnservedRow& right) { return left.sourceRowId < right.sourceRowId; });
-    return unserved;
+    return *authorize(inputs).value;
 }
 
 }  // namespace ob::m6

@@ -90,7 +90,7 @@ TEST_CASE("UT-90-01: the board header gives run, Wednesday run date, date source
     CHECK(header.runId == "run-1");
     CHECK(weekdayIndex(header.runDate) == 2);
     CHECK(header.dateSource == "to be confirmed");
-    CHECK(header.calendarConflicts == 0);
+    CHECK(header.requestedOutsideLevelLoadWindow == 0);
     CHECK(header.authorizedSlots == 4);
     CHECK(header.usedSlots == 4);
     CHECK(header.heldUnitLoadHundredths == 1900);
@@ -123,7 +123,7 @@ TEST_CASE("UT-90-03: Tuesday to Thursday are shown with 0 slots and no truck inv
     CHECK(renderBoardText(outputs.board).find("no truck invented") != string::npos);
 }
 
-TEST_CASE("UT-90-04: unresolved and not-requested dates are shown differently, neither as authorized") {
+TEST_CASE("UT-90-04: Sunday shows authorized with its CTL relation as evidence; Monday shows NOT_REQUESTED") {
     CalendarInputs calendar;
     calendar.requested["L1"] = {friday, plusDays(1), plusDays(2)};
     calendar.ctlEligible["L1"] = {friday, plusDays(1), plusDays(3)};
@@ -132,10 +132,12 @@ TEST_CASE("UT-90-04: unresolved and not-requested dates are shown differently, n
     const RunResult run = std::move(*runPlan(inputs, m6Fixtures::config7D()).value);
     const SevenDayView view = sevenDayView(m6Fixtures::runDate7D, authorization.authorized, {});
     const Board board = buildBoard(run, inputs, authorization, view, "UFX-CAL requested dates");
-    CHECK(rowOf(board, "L1", 2).status == "CALENDAR_UNRESOLVED");
+    CHECK(rowOf(board, "L1", 2).status == "AUTHORIZED");
+    CHECK(rowOf(board, "L1", 2).outsideLevelLoadWindow);
     CHECK(rowOf(board, "L1", 3).status == "NOT_REQUESTED");
-    CHECK(rowOf(board, "L1", 0).status == "AUTHORIZED");
-    CHECK(board.header.calendarConflicts == 1);
+    CHECK_FALSE(rowOf(board, "L1", 0).outsideLevelLoadWindow);
+    CHECK(board.header.requestedOutsideLevelLoadWindow == 1);
+    CHECK(renderBoardText(board).find("(outside level-loading window)") != string::npos);
 }
 
 TEST_CASE("UT-90-05: Saturday L2 reads not full - no goods left") {
@@ -259,7 +261,7 @@ TEST_CASE("UT-92-06: every output carries a schema_version") {
 
 TEST_CASE("UT-92-07: the UFX-7D semantic hash is the same on every compiler") {
     // Recorded on AppleClang 21; the GCC, Clang and MSVC builds in CI must reproduce it.
-    CHECK(outputsFor(m6Fixtures::holiday7D()).hash() == "0d56a5258efe6ff798221d8581c350a56e0fc9e87ca1190338f5b76f504a60e6");
+    CHECK(outputsFor(m6Fixtures::holiday7D()).hash() == "376be2476ad3eb9d6ffcc6199935b636b861fcb211ae54a4b2c5d0c37f547e88");
 }
 
 TEST_CASE("UT-13-01: with no default parameter the run records DEFAULT_PARAMETER_UNKNOWN") {

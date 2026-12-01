@@ -3,7 +3,9 @@
 // m6HandlingUnits.hpp - MOD-31: physical handling units with a cargo form (CARGO-01, CARGO-03).
 //
 // A source quantity becomes whole unit loads plus, for a remainder, one PARTIAL_UNIT_LOAD_ON_DECK
-// unit (M5's planning model: full footprint and height, weight scaled). A product with no
+// unit: full footprint and height, its cases weighed by count, and the full tare of its physical
+// deck (1 Dec review: 250 CS weighs 530 lb, not M5's proportional 525, in every M6 capacity check
+// and handoff). A product with no
 // supported form becomes one NEEDS_MAPPING unit that carries the quantity and no geometry. Every
 // unit keeps its source row and native quantity, and the constituents sum to the source exactly.
 // Divisibility never picks a deckless form, and a pallet code alone never proves a deck.

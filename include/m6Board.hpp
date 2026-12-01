@@ -2,8 +2,9 @@
 // ============================================================================
 // m6Board.hpp - MOD-90: the provisional seven-day dispatch board (OUT-01).
 //
-// Display only: it never authorizes a truck. Zero-slot days are shown. CALENDAR_UNRESOLVED and
-// NOT_REQUESTED dates are shown as such, never as authorized. The T3 status is the candidate's
+// Display only: it never authorizes a truck. Zero-slot days are shown. A requested date outside the
+// level-loading window shows as authorized with that relation as evidence; a NOT_REQUESTED date is
+// shown as such, never as authorized. The T3 status is the candidate's
 // own field: PENDING in M6, and never shown as approved.
 // ============================================================================
 
@@ -21,7 +22,7 @@ struct BoardHeader {
     std::string runId;
     CalendarDate runDate;
     std::string dateSource;
-    std::size_t calendarConflicts;
+    std::size_t requestedOutsideLevelLoadWindow;  // evidence only
     std::size_t authorizedSlots;
     std::size_t usedSlots;
     std::int64_t heldUnitLoadHundredths;
@@ -31,7 +32,8 @@ struct BoardHeader {
 struct BoardRow {
     std::string laneId;
     CalendarDate date;
-    std::string status;  // AUTHORIZED, CALENDAR_UNRESOLVED, NOT_REQUESTED, NOT_AUTHORIZED
+    std::string status;  // AUTHORIZED, NOT_REQUESTED, NOT_AUTHORIZED
+    bool outsideLevelLoadWindow;  // evidence only
     std::size_t slots;
     std::int64_t dueHeldHundredths;
     std::int64_t earlyHeldHundredths;

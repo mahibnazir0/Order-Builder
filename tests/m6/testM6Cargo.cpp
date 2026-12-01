@@ -5,6 +5,9 @@
 #include "m6Fixtures.hpp"
 #include "m6HandlingUnits.hpp"
 #include "m6Stacks.hpp"
+#include "converter.hpp"
+#include "m6LaneDatePlanner.hpp"
+#include "m6RunOrchestrator.hpp"
 #include "stackRules.hpp"
 
 #include <algorithm>
@@ -100,14 +103,67 @@ TEST_CASE("UT-31-02: 250 CS make two whole units and a half unit load on a deck,
     CHECK(partial.height == Hundredths(5000));
 }
 
-TEST_CASE("UT-31-03: proportional weight gives 210 + 210 + 105 = 525 lb") {
+TEST_CASE("UT-31-03: M5's proportional weight gives 525 lb for 250 CS (M5 pin only, not used by M6)") {
+    ob::ProductRecord product;
+    product.id = "UFX-PROD";
+    product.weight_lb = 2.0;
+    product.cases_unit_load = 100;
+    product.pallet_id = "TLD";
+    product.palletWeightLb = 10.0;
+    CHECK(ob::Converter::to_weight_lb(2.5, product, {}) == doctest::Approx(525.0));
+    int64_t m6Total = 0;
+    for (const HandlingUnitRecord& unit : build("250").units) m6Total += unit.gross.count();
+    CHECK(m6Total == 53000);
+}
+
+TEST_CASE("UT-31-13: a partial unit load carries a whole deck: 250 CS weigh 530 lb, and a 527 lb slot refuses them") {
     const HandlingUnitsResult result = build("250");
+    REQUIRE(result.units.size() == 3);
     CHECK(result.units[0].gross == Hundredths(21000));
     CHECK(result.units[1].gross == Hundredths(21000));
-    CHECK(result.units[2].gross == Hundredths(10500));
-    int64_t total = 0;
-    for (const HandlingUnitRecord& unit : result.units) total += unit.gross.count();
-    CHECK(total == 52500);
+    CHECK(result.units[2].gross == Hundredths(11000));
+    CHECK(result.units[2].tare == Hundredths(1000));
+    CHECK(result.units[2].deckCount == 1);
+    TrailerProfile light{"P527", Hundredths(100000), Hundredths(10000), Hundredths(11000), Hundredths(52700), nullopt, {}};
+    LaneDateRequest request{"L1", friday, {}, BindingMeasure::Weight, {}, {}, {}};
+    request.slots.push_back(PlannedSlot{Slot{"S", "L1", friday, 0, "53F", false, 0}, light, capabilityFingerprint(light)});
+    for (const HandlingUnitRecord& unit : result.units) request.units.push_back(PlanUnit{unit, {"G", "B", "S"}, false, 100});
+    const LaneDatePlan plan = planLaneDate(request);
+    REQUIRE(plan.trucks.size() == 1);
+    CHECK(plan.trucks[0].unitIndices.size() == 2);
+    CHECK(plan.trucks[0].gross < Hundredths(52700));
+}
+
+TEST_CASE("UT-31-14: the full deck tare decides the best required load at 419.99, 529.99 and 530.00 lb") {
+    struct Expected {
+        int64_t payload;
+        const char* held;
+        int64_t gross;
+    };
+    for (const Expected& expected : {Expected{41999, "150", 32000}, Expected{52999, "200", 42000}, Expected{53000, "250", 53000}}) {
+        TrailerProfile profile{"P", Hundredths(100000), Hundredths(10000), Hundredths(11000), Hundredths(expected.payload), nullopt, {}};
+        RunInputs inputs{{}, {}, "synthetic"};
+        PlanSource source{"P-001", "L1", "CS", cases("250"), friday, friday, ufxProd(), {"G", "B", "S"}, false, {}};
+        inputs.sources = {source};
+        inputs.slots = {PlannedSlot{Slot{"S", "L1", friday, 0, "53F", false, 0}, profile, capabilityFingerprint(profile)}};
+        RunConfig config;
+        config.runId = "run-1";
+        config.snapshotFingerprint = "fp";
+        const RunResult run = std::move(*runPlan(inputs, config).value);
+        CAPTURE(expected.payload);
+        CHECK(run.ledger.entry({"P-001", "CS"})->heldTotal == cases(expected.held));
+        CHECK(*run.ledger.entry({"P-001", "CS"})->heldTotal.plus(run.ledger.entry({"P-001", "CS"})->unheld) == cases("250"));
+        REQUIRE(run.laneDates.size() == 1);
+        REQUIRE(run.laneDates[0].candidates.size() == 1);
+        int64_t gross = 0;
+        for (const HandlingUnitRecord& unit : run.store.find(run.laneDates[0].candidates[0])->content().handlingUnits) gross += unit.gross.count();
+        CHECK(gross == expected.gross);
+    }
+}
+
+TEST_CASE("UT-31-12: two sources with identical remainders and consolidation" * doctest::skip() *
+          doctest::description("SKIP: blocked by engineering - source consolidation contract not agreed")) {
+    FAIL("blocked by engineering - source consolidation contract not agreed");
 }
 
 TEST_CASE("UT-31-04: the constituents sum to the source quantity exactly") {
@@ -166,6 +222,7 @@ TEST_CASE("UT-31-08: a pallet code alone does not put a deck under the unit") {
         CHECK(unit.tare.count() == 0);
     }
     CHECK(result.units[0].gross == Hundredths(20000));
+    CHECK(result.units[2].gross == Hundredths(10000));
 }
 
 TEST_CASE("UT-31-09: a requested HAND_STACKED form is refused") {

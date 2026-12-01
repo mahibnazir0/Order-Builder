@@ -40,7 +40,7 @@ enum class ServiceClass { MustGo, CanGo };
 enum class HoldReason { Due, EarlyFiller };
 enum class CargoForm { WholeUnitLoad, PartialUnitLoadOnDeck, NeedsMapping };
 enum class BindingMeasure { Cube, Weight };
-enum class DateStatus { Authorized, CalendarUnresolved, NotRequested };
+enum class DateStatus { Authorized, NotRequested };
 
 struct Constituent {
     std::string sourceRowId;
@@ -64,6 +64,7 @@ struct HandlingUnitRecord {
     std::int64_t deckCount;
     int cri = 0;                   // 0: blank in the product master
     bool rotationAllowed = false;  // the quarter turn is an allowed orientation
+    std::string palletId = "";     // the assigned pallet variant, kept through to the handoff
 };
 
 struct DateAuthority {

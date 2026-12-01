@@ -110,12 +110,15 @@ private:
                 (serviceClass == ServiceClass::MustGo ? required : filler).push_back(std::move(planUnit));
             }
         }
-        // Canonical order: required by due date then source; filler by due date then source.
+        // Canonical order: by due date, then source, then larger units first, so a whole unit load is
+        // offered before a source's partial one; the unit ID breaks ties. This order is a greedy
+        // heuristic for which units fill a truck, not a proof that the selection is the best one.
         const auto byDue = [](const PlanUnit& left, const PlanUnit& right) {
             const Constituent& a = left.unit.constituents.front();
             const Constituent& b = right.unit.constituents.front();
             if (a.originalDue != b.originalDue) return a.originalDue < b.originalDue;
             if (a.sourceRowId != b.sourceRowId) return a.sourceRowId < b.sourceRowId;
+            if (a.quantity != b.quantity) return b.quantity < a.quantity;
             return left.unit.huId < right.unit.huId;
         };
         stable_sort(required.begin(), required.end(), byDue);

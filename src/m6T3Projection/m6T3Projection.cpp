@@ -45,6 +45,7 @@ const vector<FieldRule> unitRules = {{"hu_id", Kind::Text},
                                      {"tare_hundredths_lb", Kind::Integer},
                                      {"deck_count", Kind::Integer},
                                      {"cri", Kind::Integer},
+                                     {"pallet_id", Kind::Text},
                                      {"allowed_orientations", Kind::Array},
                                      {"advisory_position", Kind::Object}};
 const vector<FieldRule> constituentRules = {{"source_row_id", Kind::Text}, {"native_uom", Kind::Text}, {"qty_native", Kind::Text}};
@@ -124,6 +125,7 @@ T3Projection projectForT3(const CandidateStore& store, const CandidateKey& key) 
                        .set("tare_hundredths_lb", integerOf(unit.tare))
                        .set("deck_count", CanonicalValue::integer(unit.deckCount))
                        .set("cri", CanonicalValue::integer(unit.cri))
+                       .set("pallet_id", CanonicalValue::string(unit.palletId))
                        .set("allowed_orientations", std::move(orientations))
                        .set("advisory_position", std::move(position)));
     }

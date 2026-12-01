@@ -53,7 +53,7 @@ TEST_SUITE("m6") {
 
 TEST_CASE("UT-03-01: the registry holds every code once, in code order, with its spec 12 severity") {
     const vector<CodeSpec>& registry = messageRegistry();
-    REQUIRE(registry.size() == static_cast<size_t>(MessageCode::X_REPLAN_LIMIT_REACHED) + 1);
+    REQUIRE(registry.size() == static_cast<size_t>(MessageCode::X_PALLET_ASSIGNMENT_UNKNOWN) + 1);
     set<string> names;
     for (size_t index = 0; index < registry.size(); ++index) {
         CHECK(static_cast<size_t>(registry[index].code) == index);

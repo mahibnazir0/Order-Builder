@@ -42,7 +42,7 @@ Parsed<DerivedUnitLoads> deriveUnitLoads(const ExactQty& quantity, int64_t cases
 }
 
 Parsed<ConvertedLine> convertLine(const LegacySnapshot& snapshot, size_t lineIndex, const vector<ob::ProductRecord>& variants,
-                                  const LegacyConfig& config) {
+                                  const LegacyConfig& config, const optional<string>& assignedPalletId) {
     if (lineIndex >= snapshot.demand.str.size()) return Parsed<ConvertedLine>::failure("line", to_string(lineIndex), "no such line");
     const ob::STRRecord& row = snapshot.demand.str[lineIndex];
     const string sourceRowId = sourceRowIdOf(row, lineIndex);
@@ -54,11 +54,22 @@ Parsed<ConvertedLine> convertLine(const LegacySnapshot& snapshot, size_t lineInd
     if (!quantity) return Parsed<ConvertedLine>::failure("TRANS", sourceRowId, "quantity missing or not a plain decimal");
     if (variants.empty()) return Parsed<ConvertedLine>::failure("MATNR", sourceRowId, "no product variant");
 
-    const ob::Joiner::PalletTypePick pick = ob::Joiner::choosePalletType(variants, row.trans, config.palletPreference);
+    ob::Joiner::PalletTypePick pick;
+    if (assignedPalletId) {
+        const auto assigned = find_if(variants.begin(), variants.end(),
+                                      [&](const ob::ProductRecord& variant) { return variant.pallet_id == *assignedPalletId; });
+        if (assigned == variants.end()) {
+            return Parsed<ConvertedLine>::failure("PalletID", sourceRowId,
+                                                  "X_PALLET_ASSIGNMENT_UNKNOWN: product " + row.matnr + " has no pallet " + *assignedPalletId);
+        }
+        pick = ob::Joiner::PalletTypePick{&*assigned, ob::PalletTypeChoice::OnlyType};
+    } else {
+        pick = ob::Joiner::choosePalletType(variants, row.trans, config.palletPreference);
+    }
     const Parsed<DerivedUnitLoads> unitLoads = deriveUnitLoads(*quantity, pick.product->cases_unit_load);
     if (!unitLoads.ok()) return Parsed<ConvertedLine>::failure(unitLoads.error->field, sourceRowId, unitLoads.error->reason);
-    return Parsed<ConvertedLine>::success(
-        ConvertedLine{lineIndex, sourceRowId, row.unitofmeas, *quantity, *pick.product, pick.choice, *unitLoads.value});
+    return Parsed<ConvertedLine>::success(ConvertedLine{lineIndex, sourceRowId, row.unitofmeas, *quantity, *pick.product, pick.choice,
+                                                        assignedPalletId.has_value(), *unitLoads.value});
 }
 
 }  // namespace ob::m6

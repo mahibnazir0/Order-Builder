@@ -114,7 +114,8 @@ string legacyConfigFingerprint(const LegacyConfig& config) {
             .set("default_equipment", CanonicalValue::string(config.reservations.defaultEquipment))
             .set("known_equipment", texts(config.reservations.knownEquipment))
             .set("pallet_preference", texts(config.palletPreference))
-            .set("pull_forward_days", CanonicalValue::integer(config.pullForwardDays));
+            .set("pull_forward_days", CanonicalValue::integer(config.pullForwardDays))
+            .set("default_parameter", defaultParameterValue(recordDefaultParameter(config.defaultParameter)));
     const Parsed<std::string> text = canonicalJson(record);
     return text.ok() ? sha256Hex(*text.value) : contentId({"invalid-utf8-config", text.error->text});
 }

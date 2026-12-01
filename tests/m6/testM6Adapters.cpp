@@ -2,8 +2,10 @@
 // Each M5-pin case calls M5 directly on the same input and checks the adapter reproduces it.
 #include "doctest.h"
 #include "m6LegacyDay.hpp"
+#include "m6Authorization.hpp"
 #include "m6Canonical.hpp"
 #include "m6Conversion.hpp"
+#include "m6HandlingUnits.hpp"
 #include "m6Ctl.hpp"
 #include "m6Joins.hpp"
 #include "m6Slots.hpp"
@@ -12,6 +14,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -173,7 +176,7 @@ TEST_CASE("UT-12-04: a booking on a lane with no demand reserves its slot and no
     const LegacySnapshot snapshot = freeze("bookingWithoutDemand", day);
     const SlotResult slots = *buildSlots(snapshot, {}).value;
     CHECK(slots.slots.size() == 3);
-    const ob::ReservationCoverage coverage = ob::matchDemand(slots.book, snapshot.demand.str);
+    const ob::ReservationCoverage coverage = ob::matchDemand(*slots.m5Book, snapshot.demand.str);
     CHECK(coverage.reservationsWithoutDemand.size() == 1);
 }
 
@@ -248,9 +251,13 @@ TEST_CASE("UT-22-01: an authorized date with no booking gets 0 slots and E_NO_AU
     Day day;
     day.demandRows = {strRow("R1", "UFX-PROD", "2026-11-28", "250")};
     const LegacySnapshot snapshot = freeze("zeroSlot", day);
-    const SlotResult slots = *buildSlots(snapshot, {}, LaneDateSet{{laneIdOf("2027", "2528", "TL"), addDays(friday, 1)}}).value;
-    CHECK(slots.slots.empty());
-    CHECK(hasMessage(slots.messages, MessageCode::E_NO_AUTHORIZED_SLOT));
+    const string lane = laneIdOf("2027", "2528", "TL");
+    const SlotResult slots = *buildSlots(snapshot, {}, LaneDateSet{{lane, addDays(friday, 1)}}).value;
+    for (const Slot& slot : slots.slots) CHECK(slot.date != addDays(friday, 1));
+    REQUIRE(hasMessage(slots.messages, MessageCode::E_NO_AUTHORIZED_SLOT));
+    for (const Message& message : slots.messages) {
+        if (message.code == MessageCode::E_NO_AUTHORIZED_SLOT) CHECK(message.sourceRows == vector<string>{"R1/10"});
+    }
 }
 
 TEST_CASE("UT-22-02: a duplicate booking group adds no slots and raises W_DUPLICATE_BOOKING, as M5 skips both") {
@@ -260,8 +267,9 @@ TEST_CASE("UT-22-02: a duplicate booking group adds no slots and raises W_DUPLIC
     CHECK(slots.slots.empty());
     REQUIRE(hasMessage(slots.messages, MessageCode::W_DUPLICATE_BOOKING));
     CHECK(slots.messages.front().sourceRows == vector<string>{"PH-0", "PH-1"});
-    CHECK(slots.book.skipped.size() == 2);
-    for (const ob::SkippedPlaceholder& skipped : slots.book.skipped) CHECK(skipped.reason == ob::PlaceholderSkipReason::DuplicateLaneDate);
+    REQUIRE(slots.m5Book);
+    CHECK(slots.m5Book->skipped.size() == 2);
+    for (const ob::SkippedPlaceholder& skipped : slots.m5Book->skipped) CHECK(skipped.reason == ob::PlaceholderSkipReason::DuplicateLaneDate);
 }
 
 TEST_CASE("UT-22-03: one booking row with count 2 gives 2 slots") {
@@ -274,10 +282,17 @@ TEST_CASE("UT-22-03: one booking row with count 2 gives 2 slots") {
     CHECK(slots.slots[0].slotId != slots.slots[1].slotId);
 }
 
-TEST_CASE("UT-22-04: a booking on a date that is not authorized gives no slot") {
-    const LegacySnapshot snapshot = freeze("notAuthorized", Day{});
-    const SlotResult slots = *buildSlots(snapshot, {}, LaneDateSet{{laneIdOf("2027", "2528", "TL"), addDays(friday, 1)}}).value;
-    CHECK(slots.slots.empty());
+TEST_CASE("UT-22-04: a CTL date nobody booked gets no slot; a valid booking always gets its slots") {
+    const LegacySnapshot snapshot = freeze("notRequested", Day{});
+    const SlotResult slots = *buildSlots(snapshot, {}).value;
+    REQUIRE(slots.slots.size() == 1);
+    const AuthorizationResult legacy = authorizeLegacy(*slots.ctlWindow, slots.slots);
+    for (const LaneDateStatus& status : legacy.statuses) {
+        size_t onDate = 0;
+        for (const Slot& slot : slots.slots) onDate += slot.laneId == status.laneId && slot.date == status.date;
+        CHECK((status.status == DateStatus::Authorized) == (onDate > 0));
+    }
+    CHECK(legacy.statuses.size() == 5);
 }
 
 TEST_CASE("UT-22-05: large demand on a lane-date with one booking still gets one slot") {
@@ -292,12 +307,15 @@ TEST_CASE("UT-22-06: counts of 0, -1 and 1.5 are skipped exactly as the M5 reser
     const LegacySnapshot snapshot = freeze("badCounts", day);
     const SlotResult slots = *buildSlots(snapshot, {}).value;
     CHECK(slots.slots.empty());
-    const ob::ReservationBook m5 = ob::buildReservationBook(snapshot.placeholders.placeholders, snapshot.demand.ctl,
-                                                            isoText(snapshot.runDate), LegacyConfig{}.reservations);
-    REQUIRE(slots.book.skipped.size() == m5.skipped.size());
-    for (size_t index = 0; index < m5.skipped.size(); ++index) CHECK(slots.book.skipped[index].reason == m5.skipped[index].reason);
+    REQUIRE(slots.m5Book);
+    const ob::ReservationBook& m5 = *slots.m5Book;
+    REQUIRE(m5.skipped.size() == 3);
     CHECK(m5.skipped[0].reason == ob::PlaceholderSkipReason::ZeroLoads);
     CHECK(m5.skipped[1].reason == ob::PlaceholderSkipReason::InvalidLoadCount);
+    for (size_t index = 0; index < 3; ++index) {
+        CHECK_FALSE(slots.bookings[index].authorized);
+        CHECK(slots.bookings[index].reason == bookingSkipText(m5.skipped[index].reason));
+    }
 }
 
 TEST_CASE("UT-22-07: the same bookings give the same slot IDs in two runs") {
@@ -310,14 +328,77 @@ TEST_CASE("UT-22-07: the same bookings give the same slot IDs in two runs") {
     CHECK(first.slots[1].slotId == second.slots[1].slotId);
 }
 
-TEST_CASE("m6Slots: a booking outside the CTL window gives no slot, as M5 skips it") {
+TEST_CASE("UT-22-08: a lane-date booked on three rows of mixed contents gives no slot and skips all 8 trucks") {
+    Day day;
+    day.bookings = {bookingRow("2026-11-27", "2026-11-27", "3"), bookingRow("2026-11-27", "2026-11-27", "2", "TL", ""),
+                    bookingRow("2026-11-27", "2026-11-27", "3")};
+    const SlotResult slots = *buildSlots(freeze("mixedDuplicate", day), {}).value;
+    CHECK(slots.slots.empty());
+    long long skipped = 0;
+    for (const BookingDisposition& booking : slots.bookings) {
+        CHECK_FALSE(booking.authorized);
+        CHECK(booking.reason == bookingSkipText(ob::PlaceholderSkipReason::DuplicateLaneDate));
+        skipped += booking.trucks;
+    }
+    CHECK(skipped == 8);
+    REQUIRE(hasMessage(slots.messages, MessageCode::W_DUPLICATE_BOOKING));
+    CHECK(slots.messages.front().evidence.at("skipped_trucks") == "8");
+    REQUIRE(slots.m5Book);
+    CHECK(slots.m5Book->skipped.size() == 3);
+    for (const ob::SkippedPlaceholder& entry : slots.m5Book->skipped) CHECK(entry.reason == ob::PlaceholderSkipReason::DuplicateLaneDate);
+}
+
+TEST_CASE("UT-22-08 R05: an invalid arrival is skipped before duplicate grouping, so its valid twin keeps its slot") {
+    const auto dispositions = [](const vector<string>& bookings, const string& name) {
+        Day day;
+        day.bookings = bookings;
+        return *buildSlots(freeze(name, day), {}).value;
+    };
+    const vector<string> rows = {bookingRow("2026-11-27", "2026-12-01", "1"), bookingRow("2026-11-27", "2026-11-26", "2"),
+                                 bookingRow("2026-11-27", "2026-11-29", "1", "TF")};
+    const SlotResult slots = dispositions(rows, "r05");
+    long long authorized = 0;
+    long long skipped = 0;
+    for (const BookingDisposition& booking : slots.bookings) (booking.authorized ? authorized : skipped) += booking.trucks;
+    CHECK(authorized == 2);
+    CHECK(skipped == 2);
+    REQUIRE(slots.slots.size() == 2);
+    CHECK(slots.slots[0].laneId == laneIdOf("2027", "2528", "TF"));
+    CHECK(slots.slots[1].laneId == laneIdOf("2027", "2528", "TL"));
+    CHECK(slots.bookings[1].reason == bookingSkipText(ob::PlaceholderSkipReason::InvalidDeliveryDate));
+    CHECK_FALSE(hasMessage(slots.messages, MessageCode::W_DUPLICATE_BOOKING));
+    const SlotResult reversed = dispositions({rows[2], rows[1], rows[0]}, "r05reversed");
+    REQUIRE(reversed.slots.size() == 2);
+    for (size_t index = 0; index < 2; ++index) CHECK(reversed.slots[index].laneId == slots.slots[index].laneId);
+}
+
+TEST_CASE("UT-03-07: a booking whose arrival precedes its departure is reported with that reason, with or without an upstream message") {
+    for (const string& extra : {string(""), string(R"(,"MESSAGE":"Entity_M6_TEST_ONLY")")}) {
+        Day day;
+        day.bookings = {bookingRow("2026-11-28", "2026-11-27", "2", "TL", "53F", extra)};
+        const SlotResult slots = *buildSlots(freeze(extra.empty() ? "arrivalPlain" : "arrivalMasked", day), {}).value;
+        CAPTURE(extra);
+        CHECK(slots.slots.empty());
+        REQUIRE(slots.messages.size() == 1);
+        CHECK(slots.messages[0].code == MessageCode::X_BOOKING_SKIPPED);
+        CHECK(slots.messages[0].sourceRows == vector<string>{"PH-0"});
+        CHECK(slots.messages[0].evidence.at("reason") == "arrival precedes departure, or is not a real date");
+        CHECK(slots.messages[0].evidence.at("arrival") == "2026-11-27");
+    }
+}
+
+TEST_CASE("m6Slots: a booking outside the CTL window keeps its slots, and M5's skip is reported as a known difference") {
     Day day;
     day.bookings = {booking("2026-11-26", "1"), booking("2026-12-02", "1")};
     const SlotResult slots = *buildSlots(freeze("outsideWindow", day), {}).value;
-    CHECK(slots.slots.empty());
-    REQUIRE(slots.book.skipped.size() == 2);
-    CHECK(slots.book.skipped[0].reason == ob::PlaceholderSkipReason::BeforeWindow);
-    CHECK(slots.book.skipped[1].reason == ob::PlaceholderSkipReason::AfterWindow);
+    CHECK(slots.slots.size() == 2);
+    REQUIRE(slots.m5Book);
+    REQUIRE(slots.m5Book->skipped.size() == 2);
+    CHECK(slots.m5Book->skipped[0].reason == ob::PlaceholderSkipReason::BeforeWindow);
+    CHECK(slots.m5Book->skipped[1].reason == ob::PlaceholderSkipReason::AfterWindow);
+    size_t differences = 0;
+    for (const Message& message : slots.messages) differences += message.code == MessageCode::X_KNOWN_M5_DIFFERENCE;
+    CHECK(differences == 2);
 }
 
 TEST_CASE("UT-30-01 to UT-30-03: 200, 250 and 50 CS at 100 CS per unit load") {
@@ -401,6 +482,108 @@ TEST_CASE("UT-30-10: the stored quantity stays 250 CS; 2.5 unit loads is derived
     CHECK(line.nativeUom == "CS");
     CHECK(line.unitLoads.unitLoadHundredths == 250);
     CHECK(line.unitLoads.remainder == qty("50"));
+}
+
+TEST_CASE("UT-30-12: an explicit order-item PalletID wins over divisibility and preference") {
+    Day day;
+    day.productRows = {"UFX-PROD-2V,Synthetic,40,48,50,5,CS,2,10,10,84,P84", "UFX-PROD-2V,Synthetic,40,48,50,5,CS,2,10,10,168,P168"};
+    day.demandRows = {strRow("R1", "UFX-PROD-2V", "2026-11-27", "336"), strRow("R2", "UFX-PROD-2V", "2026-11-27", "252"),
+                      strRow("R3", "UFX-PROD-2V", "2026-11-27", "252")};
+    LegacyConfig config;
+    config.palletPreference = {"P84", "P168"};
+    const LegacySnapshot snapshot = freeze("explicitPallet", day, config);
+    const vector<ob::ProductRecord> variants = snapshot.products.products;
+
+    const ConvertedLine both = *convertLine(snapshot, 0, variants, config, string("P168")).value;
+    CHECK(both.product.pallet_id == "P168");
+    CHECK(both.explicitAssignment);
+    CHECK(both.unitLoads.wholeUnitLoads == 2);
+    CHECK(both.unitLoads.remainder.isZero());
+
+    const ConvertedLine partial = *convertLine(snapshot, 1, variants, config, string("P168")).value;
+    CHECK(partial.product.pallet_id == "P168");
+    CHECK(partial.unitLoads.wholeUnitLoads == 1);
+    CHECK(partial.unitLoads.remainder == qty("84"));
+    CHECK(partial.unitLoads.unitLoadHundredths == 150);
+    CHECK(convertLine(snapshot, 1, variants, config).value->product.pallet_id == "P84");
+
+    const Parsed<ConvertedLine> unknown = convertLine(snapshot, 2, variants, config, string("P999"));
+    REQUIRE_FALSE(unknown.ok());
+    CHECK(unknown.error->field == "PalletID");
+    CHECK(unknown.error->text == "R3/10");
+    CHECK(unknown.error->reason.find("X_PALLET_ASSIGNMENT_UNKNOWN") == 0);
+
+    const UnitLoadModel model{true, partial.product.cases_unit_load, Hundredths(200), Hundredths(1000), partial.product.pallet_id,
+                              Hundredths(4800), Hundredths(4000), Hundredths(5000)};
+    const HandlingUnitsResult units = *buildHandlingUnits({partial.sourceRowId, "CS", partial.nativeQuantity, friday, friday,
+                                                           ServiceClass::MustGo, HoldReason::Due}, model).value;
+    REQUIRE(units.units.size() == 2);
+    for (const HandlingUnitRecord& unit : units.units) CHECK(unit.palletId == "P168");
+}
+
+TEST_CASE("UT-30-13: two items of one product keep their own pallet assignments in either processing order") {
+    Day day;
+    day.productRows = {"UFX-PROD-2V,Synthetic,40,48,50,5,CS,2,10,10,84,P84", "UFX-PROD-2V,Synthetic,40,48,50,5,CS,2,10,10,168,P168"};
+    day.demandRows = {strRow("I1", "UFX-PROD-2V", "2026-11-27", "336"), strRow("I2", "UFX-PROD-2V", "2026-11-27", "336")};
+    const LegacySnapshot snapshot = freeze("perLinePallet", day);
+    const vector<pair<size_t, string>> assignments = {{0, "P84"}, {1, "P168"}};
+    for (const bool reversed : {false, true}) {
+        map<string, pair<size_t, string>> bySource;
+        for (size_t step = 0; step < assignments.size(); ++step) {
+            const auto& [line, pallet] = assignments[reversed ? assignments.size() - 1 - step : step];
+            const ConvertedLine converted = *convertLine(snapshot, line, snapshot.products.products, {}, pallet).value;
+            const UnitLoadModel model{true, converted.product.cases_unit_load, Hundredths(200), Hundredths(1000), converted.product.pallet_id,
+                                      Hundredths(4800), Hundredths(4000), Hundredths(5000)};
+            const HandlingUnitsResult units = *buildHandlingUnits({converted.sourceRowId, "CS", converted.nativeQuantity, friday, friday,
+                                                                   ServiceClass::MustGo, HoldReason::Due}, model).value;
+            ExactQty total = qty("0");
+            for (const HandlingUnitRecord& unit : units.units) {
+                CHECK(unit.palletId == pallet);
+                CHECK(unit.cargoForm == CargoForm::WholeUnitLoad);
+                total = *total.plus(unit.constituents.front().quantity);
+            }
+            CHECK(total == qty("336"));
+            bySource[converted.sourceRowId] = {units.units.size(), pallet};
+        }
+        CAPTURE(reversed);
+        CHECK(bySource.at("I1/10") == make_pair(size_t{4}, string("P84")));
+        CHECK(bySource.at("I2/10") == make_pair(size_t{2}, string("P168")));
+    }
+}
+
+TEST_CASE("UT-10-11: TRANS tokens that alias at binary64 precision" * doctest::skip() *
+          doctest::description("SKIP: blocked by engineering - legacy quantity precision and token path not pinned")) {
+    FAIL("blocked by engineering - legacy quantity precision and token path not pinned");
+}
+
+TEST_CASE("UT-13-03: a changed default parameter changes the snapshot fingerprint, not necessarily the slots") {
+    LegacyConfig tld;
+    tld.defaultParameter = DefaultParameterInput{"PALLET_DEFAULT", "TLD", "synthetic", nullopt};
+    LegacyConfig gma = tld;
+    gma.defaultParameter->value = "GMA";
+    const LegacySnapshot first = freeze("paramTld", Day{}, tld);
+    const LegacySnapshot second = freeze("paramGma", Day{}, gma);
+    CHECK(first.fingerprint != second.fingerprint);
+    const vector<Slot> firstSlots = buildSlots(first, tld).value->slots;
+    const vector<Slot> secondSlots = buildSlots(second, gma).value->slots;
+    REQUIRE(firstSlots.size() == secondSlots.size());
+    CHECK(firstSlots[0].slotId == secondSlots[0].slotId);
+}
+
+TEST_CASE("UT-13-05: different pallet-selection settings change the fingerprint but never stand in for the UI parameter") {
+    LegacyConfig first;
+    first.palletPreference = {"P84", "P168"};
+    LegacyConfig second;
+    second.palletPreference = {"P168", "P84"};
+    const LegacySnapshot a = freeze("palletSelectA", Day{}, first);
+    const LegacySnapshot b = freeze("palletSelectB", Day{}, second);
+    CHECK(a.fingerprint != b.fingerprint);
+    CHECK_FALSE(recordDefaultParameter(first.defaultParameter).known);
+    CHECK(recordDefaultParameter(second.defaultParameter).name == "DEFAULT_PARAMETER_UNKNOWN");
+    const vector<Slot> slotsA = buildSlots(a, first).value->slots;
+    const vector<Slot> slotsB = buildSlots(b, second).value->slots;
+    REQUIRE(slotsA.size() == slotsB.size());
+    CHECK(slotsA[0].slotId == slotsB[0].slotId);
 }
 
 TEST_CASE("UT-30-11: product 105553001 on an identified master revision" * doctest::skip() *

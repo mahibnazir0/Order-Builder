@@ -1,12 +1,14 @@
 #pragma once
 // ============================================================================
-// m6Authorization.hpp - MOD-21: which lane-dates are authorized (CAL-02, CAL-03, spec 4.2).
+// m6Authorization.hpp - MOD-21: which lane-dates are authorized (CAL-02, CAL-03).
 //
-// Requested R and CTL-eligible C per lane. A date in both is AUTHORIZED. Requested but not
-// CTL-eligible is CALENDAR_UNRESOLVED with E_CALENDAR_CONFLICT: no precedence is applied either
-// way, because none is approved (TD-06). CTL-eligible but not requested is NOT_REQUESTED with
-// I_CTL_ELIGIBLE_NOT_REQUESTED, and is not a conflict. Legacy mode keeps M5's behaviour (the CTL
-// window plus bookings) and never takes the conflict branch.
+// Policy FOLLOW_REQUESTED_DEPARTURES (30 Nov customer-engineer guidance, plan Appendix A.1): a
+// requested departure is AUTHORIZED, inside the CTL level-loading window or not; outside it, the
+// CTL relation is recorded as evidence only (X_OUTSIDE_LEVEL_LOAD_WINDOW) and nothing is held back.
+// A CTL date nobody requested is NOT_REQUESTED (I_CTL_ELIGIBLE_NOT_REQUESTED) and gets no slot.
+// CTL neither removes a requested date nor adds an unrequested one. The retired
+// NONE_REPORT_CONFLICT policy, like any other value, refuses the run. Production confirmation of
+// the policy is A2.
 // ============================================================================
 
 #include "m6Candidate.hpp"
@@ -23,17 +25,20 @@ namespace ob::m6 {
 
 using DatesByLane = std::map<std::string, std::set<CalendarDate>>;
 
+inline constexpr const char* followRequestedDepartures = "FOLLOW_REQUESTED_DEPARTURES";
+
 struct CalendarInputs {
     DatesByLane requested;
     DatesByLane ctlEligible;
-    std::string requestedSource;  // the field R came from, recorded in E_CALENDAR_CONFLICT
-    std::string policy = "NONE_REPORT_CONFLICT";
+    std::string requestedSource;  // the field R came from, recorded as evidence
+    std::string policy = followRequestedDepartures;
 };
 
 struct LaneDateStatus {
     std::string laneId;
     CalendarDate date;
     DateStatus status;
+    bool outsideLevelLoadWindow;  // evidence only; never changes the status
 };
 
 struct AuthorizationResult {
@@ -42,25 +47,11 @@ struct AuthorizationResult {
     std::vector<Message> messages;
 };
 
-// Refuses any policy other than NONE_REPORT_CONFLICT, with X_CONFIGURATION_REFUSED in the error.
+// Refuses any policy other than FOLLOW_REQUESTED_DEPARTURES, with X_CONFIGURATION_REFUSED.
 Parsed<AuthorizationResult> authorize(const CalendarInputs& inputs);
 
-// Legacy mode: every date of the run-wide CTL window is authorized on every lane given. Raises
-// no calendar message.
-AuthorizationResult authorizeLegacy(const CtlWindow& window, const std::vector<std::string>& laneIds);
-
-struct DueRow {
-    std::string sourceRowId;
-    std::string laneId;
-    CalendarDate due;
-};
-
-struct UnservedRow {
-    std::string sourceRowId;
-    std::string reason;  // "CALENDAR_UNRESOLVED"
-};
-
-// Required rows due on a CALENDAR_UNRESOLVED lane-date, reported apart from slot shortage.
-std::vector<UnservedRow> unservedByCalendar(const AuthorizationResult& result, const std::vector<DueRow>& rows);
+// Legacy mode: the requested departures are the valid bookings' lane-dates, and the CTL window is
+// the run-wide one. Same policy, same evidence.
+AuthorizationResult authorizeLegacy(const CtlWindow& window, const std::vector<Slot>& bookedSlots);
 
 }  // namespace ob::m6
