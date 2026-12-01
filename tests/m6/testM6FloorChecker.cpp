@@ -242,6 +242,81 @@ TEST_CASE("UT-43-18: a row catalogue cut short by its budget, with no other stag
     CHECK(stageOf(result, FloorStage::RowModel).outcome == StageOutcome::BudgetStop);
 }
 
+TEST_CASE("UT-43-19: 30 rotatable 48 x 40 units fit in 600 in of a 630 in floor; 31 never reads Fits") {
+    FloorConfig config;
+    config.budget.searchNodes = 20000;
+    const FloorResult thirty = check(m6Fixtures::identicalUnits("U", 30, 4800, 4000), Hundredths(63000), hundredInches, config);
+    CHECK(thirty.verdict == FloorVerdict::Fits);
+    CHECK(witnessAccepted(thirty, m6Fixtures::identicalUnits("U", 30, 4800, 4000), Hundredths(63000), hundredInches));
+    for (const size_t workers : {1, 8}) {
+        vector<FloorResult> results(workers);
+        vector<thread> threads;
+        for (size_t worker = 0; worker < workers; ++worker) {
+            threads.emplace_back([&, worker] {
+                results[worker] = *checkFloor(m6Fixtures::identicalUnits("U", 31, 4800, 4000), Hundredths(63000), hundredInches, config).value;
+            });
+        }
+        for (thread& each : threads) each.join();
+        for (const FloorResult& result : results) {
+            CAPTURE(workers);
+            CHECK(result.verdict != FloorVerdict::Fits);
+            if (result.verdict == FloorVerdict::Undecided) CHECK_FALSE(result.complete);
+            CHECK(result.verdict == results.front().verdict);
+        }
+    }
+}
+
+TEST_CASE("UT-43-20: PIN5 fits by its witness, stays Undecided on rows alone, and is DoesNotFit on 99.99 in by area") {
+    ValidatorRequest request{{}, hundredInches, hundredInches};
+    for (const FloorItem& unit : m6Fixtures::pin5Units()) request.items.push_back({unit.unitId, unit.length, unit.width, true});
+    const WitnessVerdict witness = validateWitness(request, m6Fixtures::pin5Witness());
+    CHECK(witness.accepted);
+    CHECK(witness.pairChecks == 10);
+
+    const FloorResult rowsOnly = check(m6Fixtures::pin5Units(), hundredInches, hundredInches, onlyStages(true, true, false, false));
+    CHECK(rowsOnly.verdict == FloorVerdict::Undecided);
+    CHECK(rowsOnly.rowModelNoFit);
+
+    const FloorResult narrower = check(m6Fixtures::pin5Units(), Hundredths(9999), hundredInches);
+    CHECK(narrower.verdict == FloorVerdict::DoesNotFit);
+    CHECK(narrower.decidedAt == FloorStage::NecessaryConditions);
+}
+
+TEST_CASE("UT-43-20 R03: the general search finds a PIN5 layout itself, and a stop before it is Undecided") {
+    const FloorResult found = check(m6Fixtures::pin5Units(), hundredInches, hundredInches, onlyStages(true, true, false, true));
+    CHECK(stageOf(found, FloorStage::RowModel).outcome == StageOutcome::RowModelNoFit);
+    REQUIRE(found.verdict == FloorVerdict::Fits);
+    CHECK(found.decidedAt == FloorStage::GeneralSearch);
+    CHECK(witnessAccepted(found, m6Fixtures::pin5Units(), hundredInches, hundredInches));
+    FloorConfig stopped = onlyStages(true, true, false, true);
+    stopped.budget.searchNodes = 3;
+    const FloorResult early = check(m6Fixtures::pin5Units(), hundredInches, hundredInches, stopped);
+    CHECK(early.verdict == FloorVerdict::Undecided);
+    CHECK(stageOf(early, FloorStage::GeneralSearch).outcome == StageOutcome::BudgetStop);
+}
+
+TEST_CASE("UT-43-21: equal footprints with different rotation rights fit only when the rotatable one turns") {
+    // 100 in across (y) by 60 in along (x); each unit 60 across by 40 along unturned.
+    const FloorItem fixedA{"A", Hundredths(4000), Hundredths(6000), false, true};
+    const FloorItem turnableB{"B", Hundredths(4000), Hundredths(6000), true, true};
+    for (const bool reversed : {false, true}) {
+        const vector<FloorItem> mixed = reversed ? vector<FloorItem>{turnableB, fixedA} : vector<FloorItem>{fixedA, turnableB};
+        const FloorResult result = check(mixed, Hundredths(6000), hundredInches);
+        CAPTURE(reversed);
+        REQUIRE(result.verdict == FloorVerdict::Fits);
+        CHECK(witnessAccepted(result, mixed, Hundredths(6000), hundredInches));
+        for (const Placement& placement : result.witness) CHECK(placement.rotated == (placement.unitId == "B"));
+    }
+    ValidatorRequest oracle{{{"A", Hundredths(4000), Hundredths(6000), false}, {"B", Hundredths(4000), Hundredths(6000), true}},
+                            Hundredths(6000), hundredInches};
+    CHECK(validateWitness(oracle, {{"A", Hundredths(0), Hundredths(0), Hundredths(4000), Hundredths(6000), false},
+                                   {"B", Hundredths(0), Hundredths(6000), Hundredths(6000), Hundredths(4000), true}})
+              .accepted);
+    const FloorItem fixedB{"B", Hundredths(4000), Hundredths(6000), false, true};
+    const FloorResult bothFixed = check({fixedA, fixedB}, Hundredths(6000), hundredInches);
+    CHECK(bothFixed.verdict == FloorVerdict::DoesNotFit);
+}
+
 TEST_CASE("UT-01-06: a layout exactly at the floor fits, one hundredth shorter does not") {
     const vector<FloorItem> units = m6Fixtures::identicalUnits("E", 2, 5000, 4000, false);
     const FloorResult exact = check(units, hundredInches, Hundredths(4000));

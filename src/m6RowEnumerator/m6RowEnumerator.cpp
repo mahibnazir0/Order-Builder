@@ -22,9 +22,8 @@ Parsed<RowGenerator> RowGenerator::create(vector<OrientedItem> items, Hundredths
         return Parsed<RowGenerator>::failure("maxItemsPerRow", to_string(*convention.maxItemsPerRow), "below one");
     }
     for (const OrientedItem& item : items) {
-        if (item.across.count() <= 0 || item.along.count() <= 0) {
-            return Parsed<RowGenerator>::failure("item", item.itemId, "dimension not positive");
-        }
+        if (item.across.count() <= 0) return Parsed<RowGenerator>::failure("across", item.itemId, "dimension not positive");
+        if (item.along.count() <= 0) return Parsed<RowGenerator>::failure("along", item.itemId, "dimension not positive");
     }
     sort(items.begin(), items.end(), [](const OrientedItem& left, const OrientedItem& right) {
         return forward_as_tuple(left.across, left.along, left.itemId, left.orientation) <

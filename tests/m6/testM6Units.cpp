@@ -60,6 +60,12 @@ TEST_CASE("UT-00-03: extra precision follows the named rule (proposal, needs agr
     CHECK(refused.error->text == "92.519");
 }
 
+TEST_CASE("UT-00-03: 47.245 in is 4725 as a use and 4724 as a capacity (proposal, needs agreement)") {
+    CHECK(inchesOf("47.245", RoundingRule::TowardUse) == 4725);
+    CHECK(inchesOf("47.245", RoundingRule::TowardCapacity) == 4724);
+    CHECK_FALSE(parseInches("47.245", RoundingRule::RejectExtraPrecision).ok());
+}
+
 TEST_CASE("UT-00-04: 12,032 mm is 473.70 in as a capacity and as a display") {
     const Parsed<MetricConversion> capacity = fromMillimetres(12032, RoundingRule::TowardCapacity);
     const Parsed<MetricConversion> display = fromMillimetres(12032, RoundingRule::Nearest);
@@ -77,6 +83,28 @@ TEST_CASE("UT-00-05: 2,350 mm is 92.51 in as a capacity and 92.52 in as a displa
     CHECK(fromMillimetres(2350, RoundingRule::TowardUse).value->inches.count() == 9252);
     CHECK_FALSE(fromMillimetres(2350, RoundingRule::RejectExtraPrecision).ok());
     CHECK(fromMillimetres(254, RoundingRule::RejectExtraPrecision).value->inches.count() == 1000);
+}
+
+TEST_CASE("UT-00-14: per-item versus aggregate rounding of metric widths" * doctest::skip() *
+          doctest::description("SKIP: blocked by engineering - metric comparison policy not chosen")) {
+    FAIL("blocked by engineering - metric comparison policy not chosen");
+}
+
+TEST_CASE("UT-00-15: a metric conversion whose result fits int64 never overflows on the way") {
+    const Parsed<MetricConversion> inward = fromMillimetres(100000000000000000, RoundingRule::TowardCapacity);
+    const Parsed<MetricConversion> outward = fromMillimetres(100000000000000000, RoundingRule::TowardUse);
+    REQUIRE(inward.ok());
+    REQUIRE(outward.ok());
+    CHECK(inward.value->inches.count() == 393700787401574803);
+    CHECK(outward.value->inches.count() == 393700787401574804);
+    CHECK_FALSE(fromMillimetres(3000000000000000000, RoundingRule::TowardCapacity).ok());
+    CHECK_FALSE(fromMillimetres(3000000000000000000, RoundingRule::TowardUse).ok());
+    // Against a rational check on values small enough to multiply directly.
+    for (const int64_t millimetres : {0, 1, 126, 127, 128, 2350, 12032, 1000000007}) {
+        CAPTURE(millimetres);
+        CHECK(fromMillimetres(millimetres, RoundingRule::TowardCapacity).value->inches.count() == millimetres * 500 / 127);
+        CHECK(fromMillimetres(millimetres, RoundingRule::TowardUse).value->inches.count() == (millimetres * 500 + 126) / 127);
+    }
 }
 
 TEST_CASE("UT-00-06: a negative value is refused with a typed error") {

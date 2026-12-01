@@ -165,10 +165,14 @@ Parsed<Hundredths> parseInches(string_view text, RoundingRule extraPrecision) {
 Parsed<MetricConversion> fromMillimetres(int64_t millimetres, RoundingRule rule) {
     const string original = to_string(millimetres);
     if (millimetres < 0) return Parsed<MetricConversion>::failure("millimetres", original, "negative");
-    // 1 in = 25.4 mm exactly, so hundredths of an inch = mm * 100 / 25.4 = mm * 500 / 127.
-    const optional<int64_t> numerator = checkedMultiply(millimetres, 500);
-    if (!numerator) return Parsed<MetricConversion>::failure("millimetres", original, "out of range");
-    const optional<int64_t> hundredths = roundQuotient(*numerator / 127, *numerator % 127, 127, rule);
+    // 1 in = 25.4 mm exactly, so hundredths of an inch = mm * 500 / 127. Split mm = 127q + r so
+    // that mm * 500 / 127 = 500q + 500r / 127: no intermediate exceeds the final result, and a
+    // result that fits int64 is never refused because mm * 500 alone would not.
+    const optional<int64_t> wholePart = checkedMultiply(millimetres / 127, 500);
+    const int64_t remainderTimes500 = (millimetres % 127) * 500;
+    const optional<int64_t> quotient = wholePart ? checkedAdd(*wholePart, remainderTimes500 / 127) : nullopt;
+    if (!quotient) return Parsed<MetricConversion>::failure("millimetres", original, "out of range");
+    const optional<int64_t> hundredths = roundQuotient(*quotient, remainderTimes500 % 127, 127, rule);
     if (!hundredths) {
         return Parsed<MetricConversion>::failure("millimetres", original,
                                                  rule == RoundingRule::RejectExtraPrecision ? "not a whole 0.01 in"

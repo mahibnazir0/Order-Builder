@@ -98,6 +98,25 @@ inline std::vector<ob::m6::Placement> pinWitness() {
     return witness;
 }
 
+// UFX-PIN5 (synthetic): four rotatable 60 x 40 in units round a 20 x 20 in unit on a 100 x 100 in floor.
+inline std::vector<ob::m6::FloorItem> pin5Units() {
+    std::vector<ob::m6::FloorItem> units = identicalUnits("Q", 4, 6000, 4000);
+    units.push_back({"Q05", ob::m6::Hundredths(2000), ob::m6::Hundredths(2000), true, true});
+    return units;
+}
+
+inline std::vector<ob::m6::Placement> pin5Witness() {
+    const std::vector<ob::m6::FloorItem> units = pin5Units();
+    const std::int64_t layout[5][4] = {{0, 0, 60, 40}, {60, 0, 40, 60}, {40, 60, 60, 40}, {0, 40, 40, 60}, {40, 40, 20, 20}};
+    std::vector<ob::m6::Placement> witness;
+    for (std::size_t index = 0; index < 5; ++index) {
+        witness.push_back({units[index].unitId, inchesHundredths(layout[index][0]), inchesHundredths(layout[index][1]),
+                           inchesHundredths(layout[index][2]), inchesHundredths(layout[index][3]),
+                           index < 4 && layout[index][2] == 40});
+    }
+    return witness;
+}
+
 // UFX-TWO60 (synthetic): two 60 x 60 in units on a 100 x 100 in floor; area passes, no layout exists.
 inline std::vector<ob::m6::FloorItem> two60Units() { return identicalUnits("T", 2, 6000, 6000); }
 

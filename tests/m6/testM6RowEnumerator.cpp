@@ -144,7 +144,40 @@ TEST_CASE("UT-41-11: a budget of 5 rows gives 5 rows and says the list is not co
     CHECK(list.stop == RowStop::RowBudget);
 }
 
-TEST_CASE("UT-41-11: a budget of exactly the row count is complete, one less is not") {
+TEST_CASE("UT-41-11: the mixed-orientation fixture gives deterministic prefixes at budgets 5 and 15 and completes at 17") {
+    // R01 (synthetic): width 75.00; A fixed 20 across x 35 along; B, a distinct key, 20 x 35 either way.
+    const vector<OrientedItem> items = {oriented("A", 0, 2000, 3500), oriented("B", 0, 2000, 3500), oriented("B", 1, 3500, 2000)};
+    vector<OrientedItem> reversed = items;
+    reverse(reversed.begin(), reversed.end());
+    const RowList full = enumerate(items, Hundredths(7500), {}, 17);
+    CHECK(full.complete);
+    REQUIRE(full.rows.size() == 16);
+    vector<m6Oracles::RowIdentity> produced = identities(full);
+    sort(produced.begin(), produced.end());
+    CHECK(produced == m6Oracles::bruteForceRows(plain(items), 7500, 1000));
+    size_t byB35[3] = {0, 0, 0};
+    for (const m6Oracles::RowIdentity& row : produced) byB35[count(row.begin(), row.end(), make_pair(string("B"), 1))]++;
+    CHECK(byB35[0] == 9);
+    CHECK(byB35[1] == 6);
+    CHECK(byB35[2] == 1);
+    CHECK(identities(enumerate(reversed, Hundredths(7500), {}, 17)) == identities(full));
+    const vector<m6Oracles::RowIdentity> fullOrder = identities(full);
+    for (const long long budget : {5LL, 15LL}) {
+        CAPTURE(budget);
+        const RowList prefix = enumerate(items, Hundredths(7500), {}, budget);
+        CHECK_FALSE(prefix.complete);
+        CHECK(prefix.stop == RowStop::RowBudget);
+        const vector<m6Oracles::RowIdentity> expected(fullOrder.begin(), fullOrder.begin() + budget);
+        CHECK(identities(prefix) == expected);
+    }
+}
+
+TEST_CASE("UT-41-22: completion at a budget equal to the row count" * doctest::skip() *
+          doctest::description("SKIP: blocked by engineering - budget completion semantics not agreed")) {
+    FAIL("blocked by engineering - budget completion semantics not agreed");
+}
+
+TEST_CASE("m6RowEnumerator: the proposed UT-41-22 rule - one row of lookahead decides completion at the exact budget") {
     const RowList exact = enumerate(m6Fixtures::paperItems(), m6Fixtures::paperUsableWidth, {}, 12);
     CHECK(exact.rows.size() == 12);
     CHECK(exact.complete);
@@ -161,11 +194,12 @@ TEST_CASE("UT-41-11: a budget of exactly the row count is complete, one less is 
     CHECK_FALSE(none.complete);
 }
 
-TEST_CASE("UT-41-12: two items of the same size with different ids stay separate oriented items") {
-    const RowList list = enumerate({oriented("A", 0, 4000, 4800), oriented("B", 0, 4000, 4800)});
-    // {A}, {A,A}, {A,B}, {B}, {B,B}
-    CHECK(list.items.size() == 2);
-    CHECK(list.rows.size() == 5);
+TEST_CASE("UT-41-12: two keys of the same 48 x 39 size count 14 rows; one merged key counts 5") {
+    const RowList twoKeys = enumerate({oriented("A", 0, 3900, 4800), oriented("A", 1, 4800, 3900), oriented("B", 0, 3900, 4800),
+                                       oriented("B", 1, 4800, 3900)});
+    CHECK(twoKeys.rows.size() == 14);
+    const RowList merged = enumerate({oriented("A", 0, 3900, 4800), oriented("A", 1, 4800, 3900)});
+    CHECK(merged.rows.size() == 5);
 }
 
 TEST_CASE("UT-41-13: the row {39, 53} is 48 in deep") {
@@ -192,6 +226,93 @@ TEST_CASE("UT-41-14: the generator produces rows on demand from 200 footprints w
     CHECK(produced == 1000);
     CHECK_FALSE(generator.value->complete());
     CHECK(generator.value->stop() == RowStop::RowBudget);
+}
+
+TEST_CASE("UT-41-17: 50.00 in fits twice on exactly 100.00 in and not on 99.99 in, nor 50.01 in on 100.00 in") {
+    const vector<OrientedItem> fifty = {oriented("F", 0, 4000, 5000), oriented("F", 1, 5000, 4000)};
+    const RowList exact = enumerate(fifty, Hundredths(10000));
+    CHECK(exact.rows.size() == 5);
+    CHECK(any_of(exact.rows.begin(), exact.rows.end(), [](const Row& row) { return row.widthUsed.count() == 10000; }));
+    CHECK(enumerate(fifty, Hundredths(9999)).rows.size() == 4);
+    const RowList wider = enumerate({oriented("G", 0, 4000, 5001), oriented("G", 1, 5001, 4000)}, Hundredths(10000));
+    CHECK(wider.rows.size() == 4);
+    CHECK(any_of(wider.rows.begin(), wider.rows.end(), [](const Row& row) { return row.widthUsed.count() == 9001; }));
+}
+
+TEST_CASE("UT-41-18: a 40 x 40 square gives 2 rows, a 40 x 40.01 near square 5 (proposal, needs agreement)") {
+    const vector<OrientedItem> square = orientedItems(EffectiveFootprint{"SQ", {Hundredths(4000), Hundredths(4000)}, true});
+    CHECK(enumerate(square, Hundredths(10000)).rows.size() == 2);
+    const vector<OrientedItem> near = orientedItems(EffectiveFootprint{"NS", {Hundredths(4001), Hundredths(4000)}, true});
+    CHECK(enumerate(near, Hundredths(10000)).rows.size() == 5);
+}
+
+TEST_CASE("UT-41-19: a fixed 40 across x 48 along type gives {40} and {40,40}, never 48 across") {
+    const RowList list = enumerate({oriented("FX", 0, 4000, 4800)}, Hundredths(10000));
+    REQUIRE(list.rows.size() == 2);
+    for (const Row& row : list.rows) {
+        CHECK(row.depth.count() == 4800);
+        for (const size_t index : row.itemIndices) CHECK(list.items[index].across.count() == 4000);
+    }
+}
+
+TEST_CASE("UT-41-20: fixed widths 20 and 30 on 100 give 13 rows, repetition making no permutations") {
+    const vector<OrientedItem> items = {oriented("T20", 0, 2000, 1000), oriented("T30", 0, 3000, 1000)};
+    const RowList list = enumerate(items, Hundredths(10000));
+    CHECK(list.rows.size() == 13);
+    vector<m6Oracles::RowIdentity> produced = identities(list);
+    sort(produced.begin(), produced.end());
+    CHECK(produced == m6Oracles::bruteForceRows(plain(items), 10000, 1000));
+    const auto hasRow = [&](size_t twenties, size_t thirties) {
+        return any_of(produced.begin(), produced.end(), [&](const m6Oracles::RowIdentity& row) {
+            return static_cast<size_t>(count(row.begin(), row.end(), make_pair(string("T20"), 0))) == twenties &&
+                   static_cast<size_t>(count(row.begin(), row.end(), make_pair(string("T30"), 0))) == thirties;
+        });
+    };
+    CHECK(hasRow(5, 0));
+    CHECK(hasRow(2, 2));
+    CHECK(hasRow(0, 3));
+}
+
+TEST_CASE("UT-41-21: an item 2^62 wide on an INT64_MAX floor makes one row and no overflow") {
+    const RowList list = enumerate({oriented("HUGE", 0, int64_t{1} << 62, 100)}, Hundredths(numeric_limits<int64_t>::max()), {}, 10);
+    REQUIRE(list.rows.size() == 1);
+    CHECK(list.rows[0].itemIndices.size() == 1);
+    CHECK(list.complete);
+    CHECK(parseInches("92233720368547758.07", RoundingRule::RejectExtraPrecision).ok());
+    CHECK_FALSE(parseInches("92233720368547758.08", RoundingRule::RejectExtraPrecision).ok());
+}
+
+TEST_CASE("UT-41-23: a malformed dimension is refused, naming the item and field, wherever it sits") {
+    const OrientedItem valid = oriented("OK", 0, 4000, 4800);
+    struct Malformed {
+        OrientedItem item;
+        const char* field;
+    };
+    for (const Malformed& bad : {Malformed{oriented("Z", 0, 0, 4800), "across"}, Malformed{oriented("N", 0, -1, 4800), "across"},
+                                 Malformed{oriented("D", 0, 4000, 0), "along"}}) {
+        for (const bool first : {true, false}) {
+            vector<OrientedItem> items = first ? vector<OrientedItem>{bad.item, valid} : vector<OrientedItem>{valid, bad.item};
+            const Parsed<RowList> rows = enumerateAllLegalRows(items, Hundredths(10000), RowConvention{}, RowBudget{100});
+            CAPTURE(bad.item.itemId);
+            REQUIRE_FALSE(rows.ok());
+            CHECK(rows.error->field == bad.field);
+            CHECK(rows.error->text == bad.item.itemId);
+        }
+    }
+    const RowList control = enumerate({valid}, Hundredths(10000), {}, 100);
+    REQUIRE(control.rows.size() == 2);
+    CHECK(control.rows[1].widthUsed.count() == 8000);
+}
+
+TEST_CASE("UT-41-24: a 0.01 in item on an INT64_MAX floor yields the 4- and 5-row prefixes lazily") {
+    for (const long long budget : {4LL, 5LL}) {
+        const RowList list = enumerate({oriented("TINY", 0, 1, 100)}, Hundredths(numeric_limits<int64_t>::max()), {}, budget);
+        CAPTURE(budget);
+        REQUIRE(list.rows.size() == static_cast<size_t>(budget));
+        for (size_t index = 0; index < list.rows.size(); ++index) CHECK(list.rows[index].itemIndices.size() == index + 1);
+        CHECK_FALSE(list.complete);
+        CHECK(list.stop == RowStop::RowBudget);
+    }
 }
 
 TEST_CASE("UT-41-15: the historical 331-pattern catalogue" * doctest::skip() *
@@ -250,8 +371,8 @@ TEST_CASE("m6RowEnumerator: invalid inputs are refused, naming the field") {
     };
     CHECK(refusedField(m6Fixtures::paperItems(), Hundredths(0), {}, 10) == "usableWidth");
     CHECK(refusedField(m6Fixtures::paperItems(), Hundredths(-100), {}, 10) == "usableWidth");
-    CHECK(refusedField({oriented("ZERO", 0, 0, 4000)}, Hundredths(10000), {}, 10) == "item");
-    CHECK(refusedField({oriented("NEG", 0, 4000, -1)}, Hundredths(10000), {}, 10) == "item");
+    CHECK(refusedField({oriented("ZERO", 0, 0, 4000)}, Hundredths(10000), {}, 10) == "across");
+    CHECK(refusedField({oriented("NEG", 0, 4000, -1)}, Hundredths(10000), {}, 10) == "along");
     CHECK(refusedField(m6Fixtures::paperItems(), Hundredths(10000), {}, -1) == "maxRows");
     CHECK(refusedField(m6Fixtures::paperItems(), Hundredths(10000), RowConvention{"CONV-A", 0}, 10) == "maxItemsPerRow");
     CHECK(refusedField(m6Fixtures::paperItems(), Hundredths(10000), RowConvention{"CONV-B", nullopt}, 10) == "convention");
