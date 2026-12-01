@@ -7,10 +7,12 @@
 #include "m6EvidenceManifest.hpp"
 #include "m6Fixtures.hpp"
 #include "m6LedgerReport.hpp"
+#include "m6M7Interface.hpp"
 #include "m6MachineJson.hpp"
 #include "m6SevenDayView.hpp"
 #include "m6T3Projection.hpp"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -170,24 +172,28 @@ TEST_CASE("UT-91-01: the ledger report has six source rows with opening, holds b
     CHECK(f002.unheld.isZero());
 }
 
-TEST_CASE("UT-91-02: each source is in its own native unit, unit loads only as a derived column") {
-    RunInputs inputs = m6Fixtures::holiday7D();
-    PlanSource pallets = inputs.sources[5];
-    pallets.nativeUom = "PAL";
-    pallets.opening = cases("2");
-    pallets.model.casesPerUnitLoad = 1;
-    inputs.sources.push_back(pallets);
-    const Outputs outputs = outputsFor(inputs);
-    size_t c003Rows = 0;
-    for (const LedgerReportRow& row : outputs.ledger.rows) {
-        if (row.sourceRowId != "C-003") continue;
-        ++c003Rows;
-        CHECK((row.nativeUom == "CS" || row.nativeUom == "PAL"));
-        if (row.nativeUom == "PAL") CHECK(row.opening == cases("2"));
-    }
-    CHECK(c003Rows == 2);
-    CHECK(*ledgerRow(outputs.ledger, "A-001").openingUnitLoadHundredths == 800);
-    CHECK(renderLedgerReportText(outputs.ledger).find("[PAL] opening 2") != string::npos);
+TEST_CASE("UT-91-02: CS, PAL and DIS sources reconcile each in its own unit, with no cross-unit total") {
+    RunInputs inputs{{}, {}, "synthetic"};
+    const auto source = [](const string& id, const string& uom, const char* opening) {
+        UnitLoadModel model = m6Fixtures::model7D();
+        model.casesPerUnitLoad = 1;
+        return PlanSource{id, "L1", uom, cases(opening), friday, friday, model, {"G", "B", "S"}, false, {}};
+    };
+    inputs.sources = {source("S-CS", "CS", "25"), source("S-PAL", "PAL", "2"), source("S-DIS", "DIS", "12")};
+    RunResult run = std::move(*runPlan(inputs, m6Fixtures::config7D()).value);
+    REQUIRE(run.ledger.hold({"c", 1}, friday,
+                            {{{"S-CS", "CS"}, cases("10")}, {{"S-PAL", "PAL"}, cases("1")}, {{"S-DIS", "DIS"}, cases("6")}}, run.ledger.version())
+                .committed);
+    const LedgerReport report = buildLedgerReport(run, inputs);
+    CHECK(ledgerRow(report, "S-CS").unheld == cases("15"));
+    CHECK(ledgerRow(report, "S-PAL").unheld == cases("1"));
+    CHECK(ledgerRow(report, "S-DIS").unheld == cases("6"));
+    const string text = renderLedgerReportText(report);
+    CHECK(text.find("S-CS [CS] opening 25") != string::npos);
+    CHECK(text.find("S-PAL [PAL] opening 2") != string::npos);
+    CHECK(text.find("S-DIS [DIS] opening 12") != string::npos);
+    CHECK(text.find("total") == string::npos);
+    CHECK(report.allBalance);
 }
 
 TEST_CASE("UT-91-03: the invariant result is printed per key and in total") {
@@ -227,10 +233,30 @@ TEST_CASE("UT-92-02: the semantic output keeps the fingerprint, configuration, d
     }
 }
 
-TEST_CASE("UT-92-03: one source quantity changed by 1 CS changes the semantic hash") {
+TEST_CASE("UT-92-03: changing an unused source changes the fingerprint and hash, not the selection, and stale verdicts stay refused") {
     RunInputs changed = m6Fixtures::holiday7D();
-    changed.sources[1].opening = cases("61");
-    CHECK(outputsFor(changed).hash() != outputsFor(m6Fixtures::holiday7D()).hash());
+    changed.sources[2].opening = cases("51");  // G-004: available after every slot, so never selected
+    RunConfig baseConfig = m6Fixtures::config7D();
+    baseConfig.snapshotFingerprint = runInputsFingerprint(m6Fixtures::holiday7D());
+    RunConfig changedConfig = m6Fixtures::config7D();
+    changedConfig.snapshotFingerprint = runInputsFingerprint(changed);
+    CHECK(baseConfig.snapshotFingerprint != changedConfig.snapshotFingerprint);
+    const Outputs base = outputsFor(m6Fixtures::holiday7D(), baseConfig);
+    const Outputs other = outputsFor(changed, changedConfig);
+    CHECK(base.hash() != other.hash());
+    REQUIRE(base.run.laneDates.size() == other.run.laneDates.size());
+    for (size_t index = 0; index < base.run.laneDates.size(); ++index) {
+        const auto unitsOf = [](const RunResult& run, const CandidateKey& key) {
+            vector<string> sources;
+            for (const HandlingUnitRecord& unit : run.store.find(key)->content().handlingUnits) sources.push_back(unit.constituents.front().sourceRowId);
+            return sources;
+        };
+        CHECK(unitsOf(base.run, base.run.laneDates[index].candidates[0]) == unitsOf(other.run, other.run.laneDates[index].candidates[0]));
+    }
+    RunResult current = std::move(*runPlan(changed, changedConfig).value);
+    M7Interface m7(current.store, current.ledger);
+    const CandidateKey staleKey = base.run.laneDates.front().candidates.front();
+    CHECK_FALSE(m7.reportAcceptance(staleKey, base.run.store.find(staleKey)->content().witness).applied);
 }
 
 TEST_CASE("UT-92-04: a run that hit the wall-clock safety stop is not replay-comparable") {
@@ -262,6 +288,65 @@ TEST_CASE("UT-92-06: every output carries a schema_version") {
 TEST_CASE("UT-92-07: the UFX-7D semantic hash is the same on every compiler") {
     // Recorded on AppleClang 21; the GCC, Clang and MSVC builds in CI must reproduce it.
     CHECK(outputsFor(m6Fixtures::holiday7D()).hash() == "71e8816bc26279a8da7e50ab89b8eb5d79e5174f136e40a2af78ea60184df1be");
+}
+
+TEST_CASE("UT-92-08: board, ledger and JSON agree for the holiday run and the explicit-calendar run") {
+    for (const bool explicitCalendar : {false, true}) {
+        const Outputs outputs = outputsFor(m6Fixtures::holiday7D());
+        AuthorizationResult authorization = outputs.authorization;
+        if (explicitCalendar) {
+            CalendarInputs calendar;
+            calendar.requested = {{"L1", {friday, plusDays(3)}}, {"L2", {plusDays(1)}}, {"L3", {plusDays(2)}}};
+            calendar.ctlEligible = {{"L1", {friday, plusDays(3), plusDays(4)}}, {"L2", {plusDays(1)}}, {"L3", {}}};
+            authorization = *authorize(calendar).value;
+        }
+        CAPTURE(explicitCalendar);
+        long long opening = 0;
+        long long held = 0;
+        long long unheld = 0;
+        for (const LedgerReportRow& row : outputs.ledger.rows) {
+            opening += row.opening.digits();
+            held += [&] {
+                long long sum = 0;
+                for (const LedgerReportHold& hold : row.holds) sum += hold.quantity.digits();
+                return sum;
+            }();
+            unheld += row.unheld.digits();
+        }
+        CHECK(opening == 270);
+        CHECK(held == 190);
+        CHECK(unheld == 80);
+        CHECK(outputs.board.header.heldUnitLoadHundredths == 1900);
+        CHECK(outputs.board.header.notHeldUnitLoadHundredths == 800);
+        CHECK(outputs.semanticText().find("\"DoesNotFit\"") == string::npos);
+        CHECK(authorization.authorized.count({"L3", plusDays(2)}) == 1);
+        CHECK(authorization.authorized.count({"L1", plusDays(4)}) == 0);
+    }
+}
+
+TEST_CASE("UT-92-09: the same injected conflict and the same logical input give the same IDs and hash at any worker count") {
+    const auto injected = [](size_t workers, bool reversedInput) {
+        RunInputs inputs = m6Fixtures::holiday7D();
+        if (reversedInput) {
+            reverse(inputs.sources.begin(), inputs.sources.end());
+            reverse(inputs.slots.begin(), inputs.slots.end());
+        }
+        RunConfig config = m6Fixtures::config7D(workers);
+        config.snapshotFingerprint = runInputsFingerprint(inputs);
+        bool fired = false;
+        config.beforeCommitForTest = [fired](const LaneDate& laneDate, RunLedger& ledger) mutable {
+            if (fired || laneDate.first != "L1") return;
+            fired = true;
+            ledger.hold({"competitor", 1}, laneDate.second, {{{"F-002", "CS"}, m6Fixtures::cases("10")}}, ledger.version());
+        };
+        return outputsFor(inputs, config).hash();
+    };
+    const string reference = injected(1, false);
+    for (const size_t workers : {2, 4, 8}) {
+        CAPTURE(workers);
+        CHECK(injected(workers, false) == reference);
+    }
+    CHECK(injected(1, true) == reference);
 }
 
 TEST_CASE("UT-13-01: with no default parameter the run records DEFAULT_PARAMETER_UNKNOWN") {
@@ -334,12 +419,16 @@ TEST_CASE("UT-93-04: a test with no execution record stays NOT_RUN") {
     CHECK(manifest.entries().at("UT-41-01").status == EvidenceStatus::Pass);
 }
 
-TEST_CASE("UT-93-05: times are recorded and never judged") {
+TEST_CASE("UT-93-05: a 470 s timing is recorded with its boundary, workload and workers, and never judged") {
     EvidenceManifest manifest(cleanBuild());
-    manifest.setTimes("2026-11-30T10:00:00", "2026-11-30T11:00:00");
+    manifest.setTimes("2026-11-30T10:00:00", "2026-11-30T10:07:50");
+    manifest.addTiming({"input read to candidates committed", "synthetic UFX-7D holiday", 4, 470000, "about four equivalent cores (synthetic note)"});
     const string text = *canonicalJson(manifest.value()).value;
-    CHECK(text.find("\"end_time\":\"2026-11-30T11:00:00\"") != string::npos);
+    CHECK(text.find("\"duration_ms\":470000") != string::npos);
+    CHECK(text.find("\"workers\":4") != string::npos);
+    CHECK(text.find("\"boundary\":\"input read to candidates committed\"") != string::npos);
     CHECK(text.find("\"timing_judged\":false") != string::npos);
+    CHECK(text.find("threshold") == string::npos);
 }
 
 TEST_CASE("UT-93-06: a PASS from another commit, build or fixture is kept but never counted") {

@@ -134,6 +134,62 @@ TEST_CASE("UT-81-09: a rejection redelivered after revision 2 holds releases not
     CHECK(run.store.find(second)->statuses().t3 == T3Status::Pending);
 }
 
+TEST_CASE("UT-81-10 R10: old, duplicate and delayed notices after two replacements change nothing but their own revision") {
+    RunResult run = holidayRun();
+    M7Interface m7(run.store, run.ledger);
+    const CandidateKey first = fridayL1(run);
+    const vector<HoldLine> lines = {{{"A-001", "CS"}, cases("80")}, {{"F-002", "CS"}, cases("20")}};
+    REQUIRE(m7.reportRejection(first).applied);
+    const CandidateKey second = *run.store.revise(first, run.store.find(first)->content()).value;
+    REQUIRE(run.ledger.hold({second.candidateId, second.revision}, m6Fixtures::day7D, lines, run.ledger.version()).committed);
+    REQUIRE(m7.reportRejection(second).applied);
+    const CandidateKey third = *run.store.revise(second, run.store.find(second)->content()).value;
+    REQUIRE(run.ledger.hold({third.candidateId, third.revision}, m6Fixtures::day7D, lines, run.ledger.version()).committed);
+    const uint64_t version = run.ledger.version();
+
+    CHECK_FALSE(m7.reportRejection(second).applied);
+    CHECK_FALSE(m7.reportRejection(first).applied);
+    CHECK_FALSE(m7.reportAcceptance(first, run.store.find(first)->content().witness).applied);
+    CHECK(projectForT3(run.store, first).refusal == MessageCode::E_VERDICT_KEY_MISMATCH);
+    CHECK(run.ledger.version() == version);
+    const CandidateStatuses& live = run.store.find(third)->statuses();
+    CHECK(live.m6Floor == FloorVerdict::Fits);
+    CHECK(live.t3 == T3Status::Pending);
+    CHECK(live.publication == PublicationStatus::NotPublished);
+    CHECK(live.hostCommitment == HostCommitment::NotReported);
+    CHECK(run.ledger.entry({"A-001", "CS"})->heldTotal == cases("80"));
+    CHECK(run.store.find(first)->statuses().t3 == T3Status::Rejected);
+    CHECK(run.store.find(second)->statuses().t3 == T3Status::Rejected);
+
+    RunConfig freshConfig = m6Fixtures::config7D();
+    freshConfig.runId = "run-2";
+    RunResult fresh = std::move(*runPlan(m6Fixtures::holiday7D(), freshConfig).value);
+    M7Interface freshM7(fresh.store, fresh.ledger);
+    CHECK_FALSE(freshM7.reportAcceptance(first, run.store.find(first)->content().witness).applied);
+    CHECK(fresh.store.find(fridayL1(fresh))->statuses().t3 == T3Status::Pending);
+}
+
+TEST_CASE("UT-81-11: a witness from another candidate or a shorter slot is never accepted (proposal, needs agreement)") {
+    RunResult run = holidayRun();
+    M7Interface m7(run.store, run.ledger);
+    vector<CandidateKey> keys;
+    for (const LaneDateOutcome& outcome : run.laneDates) keys.insert(keys.end(), outcome.candidates.begin(), outcome.candidates.end());
+    REQUIRE(keys.size() >= 2);
+    CHECK(run.store.find(keys[0])->content().slot.capabilityFingerprint == run.store.find(keys[1])->content().slot.capabilityFingerprint);
+    CHECK_FALSE(m7.reportAcceptance(keys[1], run.store.find(keys[0])->content().witness).applied);
+    const ValidatorRequest longer{{{"P", Hundredths(62900), Hundredths(6000), false}}, Hundredths(63000), Hundredths(10000)};
+    const vector<Placement> placement = {{"P", Hundredths(0), Hundredths(0), Hundredths(62900), Hundredths(6000), false}};
+    CHECK(validateWitness(longer, placement).accepted);
+    ValidatorRequest shorter = longer;
+    shorter.floorLength = Hundredths(62800);
+    CHECK(validateWitness(shorter, placement).fault == WitnessFault::OutsideFloor);
+}
+
+TEST_CASE("UT-82-08: advisory witness kept outside the real T3 payload" * doctest::skip() *
+          doctest::description("SKIP: blocked by I2 - T3 schema mapping not done")) {
+    FAIL("blocked by I2");
+}
+
 TEST_CASE("UT-82-01: the Friday L1 projection carries every required field and passes the stub contract") {
     RunResult run = holidayRun();
     const T3Projection projection = projectForT3(run.store, fridayL1(run));
@@ -148,6 +204,7 @@ TEST_CASE("UT-82-01: the Friday L1 projection carries every required field and p
     CHECK(unit.at("constituents").at(0).at("qty_native") == "10");
     CHECK(unit.at("gross_hundredths_lb") == 21000);
     CHECK(unit.at("deck_count") == 1);
+    CHECK(unit.at("pallet_id") == "TLD");
     CHECK(unit.at("advisory_position").is_object());
 }
 

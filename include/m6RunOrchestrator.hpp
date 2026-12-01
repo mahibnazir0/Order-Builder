@@ -87,4 +87,9 @@ struct RunResult {
 // Refuses a source opened twice and a negative opening.
 Parsed<RunResult> runPlan(const RunInputs& inputs, const RunConfig& config);
 
+// SHA-256 of every source and slot field the run reads, independent of their order, so any input
+// change gives a new snapshot fingerprint (and new candidate IDs) even when the selection is the
+// same (UT-92-03).
+std::string runInputsFingerprint(const RunInputs& inputs);
+
 }  // namespace ob::m6

@@ -64,8 +64,18 @@ CanonicalValue EvidenceManifest::value() const {
                          .set("blocker", CanonicalValue::string(entry.blocker))
                          .set("ineligible_records", std::move(ineligible)));
     }
+    CanonicalValue timings = CanonicalValue::orderedArray();
+    for (const TimingRecord& timing : timings_) {
+        timings.push(CanonicalValue::object()
+                         .set("boundary", CanonicalValue::string(timing.boundary))
+                         .set("workload", CanonicalValue::string(timing.workload))
+                         .set("workers", CanonicalValue::integer(static_cast<int64_t>(timing.workers)))
+                         .set("duration_ms", CanonicalValue::integer(timing.durationMilliseconds))
+                         .set("context", CanonicalValue::string(timing.context)));
+    }
     return CanonicalValue::object()
         .set("schema_version", CanonicalValue::string("M6-EVIDENCE-0.1-PROPOSED"))
+        .set("timings", std::move(timings))
         .set("commit", CanonicalValue::string(build_.commit))
         .set("clean", CanonicalValue::boolean(build_.clean))
         .set("acceptance_eligible", CanonicalValue::boolean(acceptanceEligible()))

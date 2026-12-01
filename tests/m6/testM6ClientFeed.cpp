@@ -150,6 +150,18 @@ TEST_CASE("UT-11-19: the real file" * doctest::skip() * doctest::description("SK
     FAIL("blocked by A1");
 }
 
+TEST_CASE("UT-11-20: an unmapped nonzero Status is kept as given and neither excludes nor reranks the row") {
+    string status7 = feedRow("2", "10", "2");
+    status7.replace(status7.find(",0,10,"), 6, ",7,10,");
+    const FeedParse zero = parsed(feed({feedRow("1", "10", "11"), feedRow("2", "10", "2")}));
+    const FeedParse seven = parsed(feed({feedRow("1", "10", "11"), status7}));
+    REQUIRE(seven.rows.size() == 2);
+    CHECK(*seven.rows[1].cells.at("Status") == "7");
+    CHECK(*zero.rows[1].cells.at("Status") == "0");
+    CHECK(seven.quarantinedLines.empty());
+    CHECK(*rankByImportance(seven.rows).value == *rankByImportance(zero.rows).value);
+}
+
 TEST_CASE("m6ClientFeed: a malformed Qty or short row is quarantined, not guessed") {
     const FeedParse result = parsed(feed({feedRow("1", "1e3"), "1,2,3", feedRow("3", "12,5")}));
     CHECK(result.rows.empty());

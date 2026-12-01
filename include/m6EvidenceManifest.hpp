@@ -11,6 +11,8 @@
 #include "m6Canonical.hpp"
 #include "m6DefaultParameter.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -31,6 +33,16 @@ struct BuildIdentity {
 struct FileHash {
     std::string path;
     std::string sha256;
+};
+
+// What a measured time covers. Recorded as given; M6 sets no threshold on it (the end-to-end
+// target is M8).
+struct TimingRecord {
+    std::string boundary;  // what was timed, start to end
+    std::string workload;
+    std::size_t workers;
+    std::int64_t durationMilliseconds;
+    std::string context;   // e.g. the machine the figure came from
 };
 
 struct ExecutionRecord {
@@ -60,6 +72,7 @@ public:
     void setDefaultParameter(DefaultParameterRecord record) { defaultParameter_ = std::move(record); }
     void addCommand(std::string command) { commands_.push_back(std::move(command)); }
     void setTimes(std::string start, std::string end) { start_ = std::move(start), end_ = std::move(end); }
+    void addTiming(TimingRecord timing) { timings_.push_back(std::move(timing)); }
 
     // Every test starts NOT_RUN.
     void expect(const std::string& testId, const std::string& fixtureKey);
@@ -82,6 +95,7 @@ private:
     std::vector<std::string> commands_;
     std::string start_;
     std::string end_;
+    std::vector<TimingRecord> timings_;
     std::map<std::string, EvidenceEntry> entries_;
 };
 

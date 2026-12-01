@@ -278,4 +278,43 @@ private:
 
 Parsed<RunResult> runPlan(const RunInputs& inputs, const RunConfig& config) { return Orchestrator(inputs, config).run(); }
 
+string runInputsFingerprint(const RunInputs& inputs) {
+    const auto integer = [](int64_t value) { return CanonicalValue::integer(value); };
+    CanonicalValue sources = CanonicalValue::sortedArray();
+    for (const PlanSource& source : inputs.sources) {
+        CanonicalValue lanes = CanonicalValue::sortedArray();
+        for (const string& lane : source.otherEligibleLanes) lanes.push(CanonicalValue::string(lane));
+        const UnitLoadModel& model = source.model;
+        sources.push(CanonicalValue::object()
+                         .set("source_row_id", CanonicalValue::string(source.sourceRowId))
+                         .set("lane_id", CanonicalValue::string(source.laneId))
+                         .set("native_uom", CanonicalValue::string(source.nativeUom))
+                         .set("opening", CanonicalValue::quantity(source.opening))
+                         .set("available", source.available ? CanonicalValue::date(*source.available) : CanonicalValue::null())
+                         .set("due", CanonicalValue::date(source.due))
+                         .set("model", CanonicalValue::orderedArray({CanonicalValue::boolean(model.formKnown), integer(model.casesPerUnitLoad),
+                                                                     integer(model.caseWeight.count()),
+                                                                     model.deckTare ? integer(model.deckTare->count()) : CanonicalValue::null(),
+                                                                     CanonicalValue::string(model.palletCode), integer(model.footprintLength.count()),
+                                                                     integer(model.footprintWidth.count()), integer(model.height.count()),
+                                                                     CanonicalValue::string(model.requestedForm), integer(model.cri)}))
+                         .set("group", CanonicalValue::orderedArray({CanonicalValue::string(source.group.groupId),
+                                                                     CanonicalValue::string(source.group.building),
+                                                                     CanonicalValue::string(source.group.site)}))
+                         .set("rotation_allowed", CanonicalValue::boolean(source.rotationAllowed))
+                         .set("other_lanes", std::move(lanes)));
+    }
+    CanonicalValue slots = CanonicalValue::sortedArray();
+    for (const PlannedSlot& slot : inputs.slots) {
+        slots.push(CanonicalValue::orderedArray({CanonicalValue::string(slot.slot.slotId), CanonicalValue::string(slot.slot.laneId),
+                                                 CanonicalValue::date(slot.slot.date), integer(slot.slot.position),
+                                                 CanonicalValue::string(slot.slot.equipment), CanonicalValue::string(slot.capabilityFingerprint)}));
+    }
+    const Parsed<string> text = canonicalJson(CanonicalValue::object()
+                                                  .set("sources", std::move(sources))
+                                                  .set("slots", std::move(slots))
+                                                  .set("requested_source", CanonicalValue::string(inputs.requestedSource)));
+    return text.ok() ? sha256Hex(*text.value) : contentId({"invalid-utf8-run-inputs", text.error->text});
+}
+
 }  // namespace ob::m6
