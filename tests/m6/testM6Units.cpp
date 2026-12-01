@@ -107,6 +107,14 @@ TEST_CASE("UT-00-15: a metric conversion whose result fits int64 never overflows
     }
 }
 
+TEST_CASE("UT-00-05: nearest-rounded millimetres match the rational value, halves rounding up") {
+    for (int64_t millimetres = 0; millimetres <= 2000; ++millimetres) {
+        CAPTURE(millimetres);
+        // hundredths = mm * 500 / 127; nearest with halves up is floor((2 * mm * 500 + 127) / 254).
+        CHECK(fromMillimetres(millimetres, RoundingRule::Nearest).value->inches.count() == (2 * millimetres * 500 + 127) / 254);
+    }
+}
+
 TEST_CASE("UT-00-06: a negative value is refused with a typed error") {
     const Parsed<Hundredths> inches = parseInches("-1", RoundingRule::Nearest);
     REQUIRE_FALSE(inches.ok());

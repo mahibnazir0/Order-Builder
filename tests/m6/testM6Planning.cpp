@@ -743,6 +743,22 @@ TEST_CASE("UT-71-01 UT-71-02 UT-71-03: invalidating Friday L1 frees A and F, aff
     CHECK(result.ledger.checkInvariant().holds);
 }
 
+TEST_CASE("UT-71-02: a candidate on another lane that holds a share of a released source is in the affected set") {
+    CandidateStore store("run-1", "snapshot-F");
+    RunLedger ledger("run-1", "snapshot-F");
+    REQUIRE_FALSE(ledger.open({"S", "CS"}, cases("20")));
+    const auto contentOn = [](const string& lane) {
+        return CandidateContent{lane, friday, {"UNMAPPED", "AUTHORIZED", DateStatus::Authorized}, {"SLOT-" + lane, 0, "53F", nullopt, "fp"},
+                                BindingMeasure::Cube, {}, {true, FloorVerdict::Fits, true, true}, "", {}};
+    };
+    const CandidateKey first = *store.create(contentOn("L1")).value;
+    const CandidateKey other = *store.create(contentOn("L2")).value;
+    REQUIRE(ledger.hold({first.candidateId, 1}, friday, {{{"S", "CS"}, cases("10")}}, ledger.version()).committed);
+    REQUIRE(ledger.hold({other.candidateId, 1}, friday, {{{"S", "CS"}, cases("10")}}, ledger.version()).committed);
+    const InvalidationResult result = invalidate(store, ledger, first, "rejected");
+    CHECK(result.affected == vector<CandidateKey>{other});
+}
+
 TEST_CASE("UT-71-04: F-002 changed inside the run makes Friday and Monday stale with E_STALE_REVISION") {
     RunResult result = runOf(m6Fixtures::holiday7D());
     const vector<Message> messages = invalidateForChangedSources(result.store, result.ledger, {{"F-002", "CS"}});
