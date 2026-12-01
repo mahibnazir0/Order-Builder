@@ -49,42 +49,59 @@ optional<CommitResult> RunLedger::refuseIfBroken() const {
 }
 
 // Each commit first checks the invariant over every key, so a corruption from any cause is caught
-// at the next commit. A validated hold or a release keeps every key balanced by construction: a
+// at the next commit. A validated batch or a release keeps every key balanced by construction: a
 // line never exceeds unheld, and held + unheld stays equal to the opening.
 CommitResult RunLedger::hold(const HoldOwner& owner, CalendarDate departure, const vector<HoldLine>& lines,
                              uint64_t readVersion) {
-    if (optional<CommitResult> broken = refuseIfBroken()) return *broken;
-    if (owners_.count(owner) > 0) return refused(LedgerRefusal::DuplicateOwner, owner.candidateId);
-    if (lines.empty()) return refused(LedgerRefusal::NotPositive, "no lines");
+    return holdAll({HoldClaim{owner, departure, lines}}, readVersion);
+}
 
-    // Validate every line against the state as it would be after the earlier lines, so two lines
-    // on one key are checked together; nothing is written until all pass.
+CommitResult RunLedger::holdAll(const vector<HoldClaim>& claims, uint64_t readVersion) {
+    if (optional<CommitResult> broken = refuseIfBroken()) return *broken;
+    if (claims.empty()) return refused(LedgerRefusal::NotPositive, "no claims");
+
+    // Validate every line of every claim against the state as it would be after the earlier ones,
+    // so lines on one key are checked together; nothing is written until all pass.
     map<SourceKey, ExactQty> claimed;
-    for (const HoldLine& line : lines) {
-        const auto found = entries_.find(line.source);
-        if (found == entries_.end()) return refused(LedgerRefusal::UnknownSource, line.source.sourceRowId);
-        if (line.quantity.isNegative() || line.quantity.isZero()) return refused(LedgerRefusal::NotPositive, line.source.sourceRowId);
-        if (found->second.changedAtVersion > readVersion || readVersion > version_) {
-            return refused(LedgerRefusal::StaleVersion, line.source.sourceRowId);
+    set<HoldOwner> owners;
+    set<string> units;
+    for (const HoldClaim& claim : claims) {
+        if (owners_.count(claim.owner) > 0 || !owners.insert(claim.owner).second) {
+            return refused(LedgerRefusal::DuplicateOwner, claim.owner.candidateId);
         }
-        const auto [slot, inserted] = claimed.emplace(line.source, zero);
-        const optional<ExactQty> total = slot->second.plus(line.quantity);
-        if (!total) return refused(LedgerRefusal::Overflow, line.source.sourceRowId);
-        slot->second = *total;
-        if (found->second.unheld < slot->second) return refused(LedgerRefusal::OverHold, line.source.sourceRowId);
+        if (claim.lines.empty()) return refused(LedgerRefusal::NotPositive, "no lines");
+        for (const HoldLine& line : claim.lines) {
+            const auto found = entries_.find(line.source);
+            if (found == entries_.end()) return refused(LedgerRefusal::UnknownSource, line.source.sourceRowId);
+            if (line.quantity.isNegative() || line.quantity.isZero()) return refused(LedgerRefusal::NotPositive, line.source.sourceRowId);
+            if (found->second.changedAtVersion > readVersion || readVersion > version_) {
+                return refused(LedgerRefusal::StaleVersion, line.source.sourceRowId);
+            }
+            for (const string& unitId : line.unitIds) {
+                if (heldUnits_.count(unitId) > 0 || !units.insert(unitId).second) return refused(LedgerRefusal::UnitAlreadyHeld, unitId);
+            }
+            const auto [slot, inserted] = claimed.emplace(line.source, zero);
+            const optional<ExactQty> total = slot->second.plus(line.quantity);
+            if (!total) return refused(LedgerRefusal::Overflow, line.source.sourceRowId);
+            slot->second = *total;
+            if (found->second.unheld < slot->second) return refused(LedgerRefusal::OverHold, line.source.sourceRowId);
+        }
     }
 
     const uint64_t next = version_ + 1;
-    vector<SourceKey> keys;
-    for (const HoldLine& line : lines) {
-        LedgerEntry& entry = entries_.at(line.source);
-        entry.holds.push_back(Hold{owner, departure, line.quantity});
-        entry.heldTotal = *entry.heldTotal.plus(line.quantity);
-        entry.unheld = *entry.unheld.minus(line.quantity);
-        entry.changedAtVersion = next;
-        if (find(keys.begin(), keys.end(), line.source) == keys.end()) keys.push_back(line.source);
+    for (const HoldClaim& claim : claims) {
+        vector<SourceKey> keys;
+        for (const HoldLine& line : claim.lines) {
+            LedgerEntry& entry = entries_.at(line.source);
+            entry.holds.push_back(Hold{claim.owner, claim.departure, line.quantity, line.unitIds});
+            entry.heldTotal = *entry.heldTotal.plus(line.quantity);
+            entry.unheld = *entry.unheld.minus(line.quantity);
+            entry.changedAtVersion = next;
+            for (const string& unitId : line.unitIds) heldUnits_.emplace(unitId, claim.owner);
+            if (find(keys.begin(), keys.end(), line.source) == keys.end()) keys.push_back(line.source);
+        }
+        owners_.emplace(claim.owner, std::move(keys));
     }
-    owners_.emplace(owner, std::move(keys));
     version_ = next;
     return CommitResult{true, version_, LedgerRefusal::None, ""};
 }
@@ -101,6 +118,7 @@ CommitResult RunLedger::release(const HoldOwner& owner) {
             if (hold.owner == owner) {
                 entry.heldTotal = *entry.heldTotal.minus(hold.quantity);
                 entry.unheld = *entry.unheld.plus(hold.quantity);
+                for (const string& unitId : hold.unitIds) heldUnits_.erase(unitId);
             } else {
                 kept.push_back(std::move(hold));
             }

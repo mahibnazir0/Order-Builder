@@ -240,6 +240,66 @@ TEST_CASE("UT-70-13: two lines on one key are checked together") {
     CHECK(ledger.entry(cs("A"))->unheld.isZero());
 }
 
+TEST_CASE("UT-70-13 R07: a balanced claim that repeats a held physical unit is refused, and the retry commits once") {
+    RunLedger ledger("run-1", "snapshot-F");
+    REQUIRE_FALSE(ledger.open(cs("S"), cases("25")));
+    REQUIRE(ledger.hold({"friday", 1}, friday, {{cs("S"), cases("10"), {"u1"}}}, ledger.version()).committed);
+    const uint64_t version = ledger.version();
+    const CommitResult repeated =
+        ledger.hold({"monday", 1}, addDays(friday, 3), {{cs("S"), cases("15"), {"u1", "u3"}}}, ledger.version());
+    CHECK_FALSE(repeated.committed);
+    CHECK(repeated.refusal == LedgerRefusal::UnitAlreadyHeld);
+    CHECK(repeated.detail == "u1");
+    CHECK(ledger.version() == version);
+    CHECK(ledger.entry(cs("S"))->holds.size() == 1);
+    CHECK(ledger.keysHeldBy({"monday", 1}).empty());
+    REQUIRE(ledger.hold({"monday", 1}, addDays(friday, 3), {{cs("S"), cases("15"), {"u2", "u3"}}}, ledger.version()).committed);
+    CHECK(ledger.entry(cs("S"))->unheld.isZero());
+    CHECK(ledger.isUnitHeld("u1"));
+    CHECK(ledger.isUnitHeld("u2"));
+    CHECK(ledger.checkInvariant().holds);
+    REQUIRE(ledger.release({"friday", 1}).committed);
+    CHECK_FALSE(ledger.isUnitHeld("u1"));
+    CHECK(ledger.isUnitHeld("u3"));
+}
+
+TEST_CASE("UT-70-14: a lane-date batch whose second claim fails adds nothing and leaves the version alone") {
+    RunLedger ledger("run-1", "snapshot-F");
+    REQUIRE_FALSE(ledger.open(cs("A"), cases("10")));
+    REQUIRE_FALSE(ledger.open(cs("B"), cases("10")));
+    REQUIRE_FALSE(ledger.open(cs("OTHER"), cases("10")));
+    REQUIRE(ledger.hold({"unrelated", 1}, friday, {{cs("OTHER"), cases("10"), {"o1"}}}, ledger.version()).committed);
+    const uint64_t version = ledger.version();
+    const vector<HoldClaim> failing = {{{"truck-1", 1}, friday, {{cs("A"), cases("10"), {"a1"}}}},
+                                       {{"truck-2", 1}, friday, {{cs("B"), cases("11"), {"b1"}}}}};
+    const CommitResult refused = ledger.holdAll(failing, version);
+    CHECK_FALSE(refused.committed);
+    CHECK(ledger.version() == version);
+    CHECK(ledger.keysHeldBy({"truck-1", 1}).empty());
+    CHECK(ledger.entry(cs("A"))->unheld == cases("10"));
+    CHECK_FALSE(ledger.isUnitHeld("a1"));
+    CHECK(ledger.entry(cs("OTHER"))->heldTotal == cases("10"));
+
+    const vector<HoldClaim> retry = {{{"truck-1", 1}, friday, {{cs("A"), cases("10"), {"a1"}}}},
+                                     {{"truck-2", 1}, friday, {{cs("B"), cases("10"), {"b1"}}}}};
+    const CommitResult committed = ledger.holdAll(retry, ledger.version());
+    REQUIRE(committed.committed);
+    CHECK(committed.version == version + 1);
+    CHECK(ledger.holdAll(retry, ledger.version()).refusal == LedgerRefusal::DuplicateOwner);
+    CHECK(ledger.entry(cs("A"))->unheld.isZero());
+    CHECK(ledger.entry(cs("B"))->unheld.isZero());
+    CHECK(ledger.checkInvariant().holds);
+}
+
+TEST_CASE("m6RunLedger: one physical unit named in two claims of a batch is refused") {
+    RunLedger ledger("run-1", "snapshot-F");
+    REQUIRE_FALSE(ledger.open(cs("A"), cases("20")));
+    const vector<HoldClaim> claims = {{{"t1", 1}, friday, {{cs("A"), cases("10"), {"u1"}}}},
+                                      {{"t2", 1}, friday, {{cs("A"), cases("10"), {"u1"}}}}};
+    CHECK(ledger.holdAll(claims, 0).refusal == LedgerRefusal::UnitAlreadyHeld);
+    CHECK(ledger.version() == 0);
+}
+
 TEST_CASE("m6RunLedger: 10,000 seeded random holds and releases always reconcile exactly") {
     mt19937 random(20261130);
     RunLedger ledger("run-1", "snapshot-F");

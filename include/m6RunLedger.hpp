@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <optional>
 #include <string>
 #include <vector>
@@ -48,6 +49,7 @@ struct Hold {
     HoldOwner owner;
     CalendarDate departure;
     ExactQty quantity;
+    std::vector<std::string> unitIds;  // the physical handling units the quantity comes from
 };
 
 struct LedgerEntry {
@@ -63,6 +65,13 @@ struct LedgerEntry {
 struct HoldLine {
     SourceKey source;
     ExactQty quantity;
+    std::vector<std::string> unitIds = {};  // physical handling units; each may be held once at a time
+};
+
+struct HoldClaim {
+    HoldOwner owner;
+    CalendarDate departure;
+    std::vector<HoldLine> lines;
 };
 
 enum class LedgerRefusal {
@@ -73,6 +82,7 @@ enum class LedgerRefusal {
     StaleVersion,
     DuplicateOwner,
     UnknownOwner,
+    UnitAlreadyHeld,
     InvariantBroken,
     Overflow,
 };
@@ -107,6 +117,11 @@ public:
     // holds, or when the invariant is broken anywhere before the commit.
     CommitResult hold(const HoldOwner& owner, CalendarDate departure, const std::vector<HoldLine>& lines,
                       std::uint64_t readVersion);
+    // Several claims (a lane-date's trucks) as one commit: all are held and the version moves by
+    // one, or none is and nothing changes. A physical unit already held, or named twice across the
+    // claims, refuses the whole batch even when the amounts would balance.
+    CommitResult holdAll(const std::vector<HoldClaim>& claims, std::uint64_t readVersion);
+    bool isUnitHeld(const std::string& unitId) const { return heldUnits_.count(unitId) > 0; }
     // Releases every hold of `owner`; refused when it holds nothing.
     CommitResult release(const HoldOwner& owner);
 
@@ -125,6 +140,7 @@ private:
     std::uint64_t version_ = 0;
     std::map<SourceKey, LedgerEntry> entries_;
     std::map<HoldOwner, std::vector<SourceKey>> owners_;
+    std::map<std::string, HoldOwner> heldUnits_;  // physical unit -> the owner holding it
 };
 
 }  // namespace ob::m6
