@@ -64,7 +64,7 @@ Outputs outputsFor(RunInputs inputs, RunConfig config = m6Fixtures::config7D(),
                    recordDefaultParameter(parameter)};
 }
 
-const BoardRow& rowOf(const Board& board, string lane, int dayOffset) {
+BoardRow rowOf(const Board& board, const string& lane, int dayOffset) {
     for (const BoardRow& row : board.rows) {
         if (row.laneId == lane && row.date == plusDays(dayOffset)) return row;
     }
@@ -72,7 +72,7 @@ const BoardRow& rowOf(const Board& board, string lane, int dayOffset) {
     return board.rows.front();
 }
 
-const LedgerReportRow& ledgerRow(const LedgerReport& report, string source) {
+LedgerReportRow ledgerRow(const LedgerReport& report, const string& source) {
     for (const LedgerReportRow& row : report.rows) {
         if (row.sourceRowId == source) return row;
     }
@@ -103,7 +103,7 @@ TEST_CASE("UT-90-02: seven dates per lane, with slots, due and early cargo held,
     const Outputs outputs = outputsFor(m6Fixtures::holiday7D());
     CHECK(outputs.board.dates.size() == 7);
     CHECK(outputs.board.rows.size() == 21);
-    const BoardRow& fridayL1 = rowOf(outputs.board, "L1", 0);
+    const BoardRow fridayL1 = rowOf(outputs.board, "L1", 0);
     CHECK(fridayL1.status == "AUTHORIZED");
     CHECK(fridayL1.slots == 1);
     CHECK(fridayL1.dueHeldHundredths == 800);
@@ -117,7 +117,7 @@ TEST_CASE("UT-90-03: Tuesday to Thursday are shown with 0 slots and no truck inv
     const Outputs outputs = outputsFor(m6Fixtures::holiday7D());
     for (int day = 4; day < 7; ++day) {
         for (const char* lane : {"L1", "L2", "L3"}) {
-            const BoardRow& row = rowOf(outputs.board, lane, day);
+            const BoardRow row = rowOf(outputs.board, lane, day);
             CHECK(row.slots == 0);
             CHECK(row.result == "no truck invented");
         }
@@ -160,7 +160,7 @@ TEST_CASE("UT-90-06: T3 is PENDING on every candidate and the board never says a
 TEST_CASE("UT-91-01: the ledger report has six source rows with opening, holds by date and candidate, published, not held") {
     const Outputs outputs = outputsFor(m6Fixtures::holiday7D());
     CHECK(outputs.ledger.rows.size() == 6);
-    const LedgerReportRow& f002 = ledgerRow(outputs.ledger, "F-002");
+    const LedgerReportRow f002 = ledgerRow(outputs.ledger, "F-002");
     CHECK(f002.opening == cases("60"));
     REQUIRE(f002.holds.size() == 2);
     CHECK(f002.holds[0].departure == friday);
