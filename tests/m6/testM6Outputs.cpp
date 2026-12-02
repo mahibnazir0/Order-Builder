@@ -64,7 +64,7 @@ Outputs outputsFor(RunInputs inputs, RunConfig config = m6Fixtures::config7D(),
                    recordDefaultParameter(parameter)};
 }
 
-const BoardRow& rowOf(const Board& board, const string& lane, int dayOffset) {
+const BoardRow& rowOf(const Board& board, string lane, int dayOffset) {
     for (const BoardRow& row : board.rows) {
         if (row.laneId == lane && row.date == plusDays(dayOffset)) return row;
     }
@@ -72,7 +72,7 @@ const BoardRow& rowOf(const Board& board, const string& lane, int dayOffset) {
     return board.rows.front();
 }
 
-const LedgerReportRow& ledgerRow(const LedgerReport& report, const string& source) {
+const LedgerReportRow& ledgerRow(const LedgerReport& report, string source) {
     for (const LedgerReportRow& row : report.rows) {
         if (row.sourceRowId == source) return row;
     }
