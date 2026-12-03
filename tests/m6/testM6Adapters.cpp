@@ -16,9 +16,11 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace std;
@@ -140,6 +142,73 @@ TEST_CASE("UT-10-12 PROPOSED: the legacy snapshot fingerprint of a fixed synthet
     CHECK(snapshot.value->files[2].sha256 == "0a1a6add52e3dc01c05372aa594794c063a8bb7fb791f8f964fcb5bf67fd5e61");
     CHECK(snapshot.value->configFingerprint == expectedConfig);
     CHECK(snapshot.value->fingerprint == "fc06223e9a1a8dd67c132a6a67ecb1ba610c640ae592ad35fedd410ddf1e57dd");
+}
+
+TEST_CASE("UT-10-05: each LegacyConfig field changed on its own changes the configuration and snapshot fingerprints") {
+    using Change = function<void(LegacyConfig&)>;
+    const auto pallet = [](function<void(ob::PalletSpec&)> change) {
+        return Change([change](LegacyConfig& config) { change(config.validation.pallets.front()); });
+    };
+    const DefaultParameterInput parameter{"PARAM", "1", "UI", nullopt};
+    const auto withParameter = [parameter](function<void(DefaultParameterInput&)> change) {
+        return Change([parameter, change](LegacyConfig& config) {
+            DefaultParameterInput changed = parameter;
+            change(changed);
+            config.defaultParameter = changed;
+        });
+    };
+    const vector<pair<string, Change>> changes = {
+        {"validation.pallet_warn_threshold", [](LegacyConfig& c) { c.validation.pallet_warn_threshold = 300.5; }},
+        {"validation.allowed_uom", [](LegacyConfig& c) { c.validation.allowed_uom.push_back("EA"); }},
+        {"validation.allowed_ship_cond", [](LegacyConfig& c) { c.validation.allowed_ship_cond.push_back("TX"); }},
+        {"validation.allowedEquipSizes", [](LegacyConfig& c) { c.validation.allowedEquipSizes.push_back("48F"); }},
+        {"validation.pallets one more", [](LegacyConfig& c) { c.validation.pallets.push_back({"PX9", 1.0, 1.0, 1.0, 1.0}); }},
+        {"validation.pallets[0].palletId", pallet([](ob::PalletSpec& p) { p.palletId += "X"; })},
+        {"validation.pallets[0].addedWeightLb", pallet([](ob::PalletSpec& p) { p.addedWeightLb += 0.5; })},
+        {"validation.pallets[0].addedHeightIn", pallet([](ob::PalletSpec& p) { p.addedHeightIn += 0.5; })},
+        {"validation.pallets[0].footprintLengthIn", pallet([](ob::PalletSpec& p) { p.footprintLengthIn += 0.5; })},
+        {"validation.pallets[0].footprintWidthIn", pallet([](ob::PalletSpec& p) { p.footprintWidthIn += 0.5; })},
+        {"reservations.defaultEquipment", [](LegacyConfig& c) { c.reservations.defaultEquipment = "48F"; }},
+        {"reservations.knownEquipment", [](LegacyConfig& c) { c.reservations.knownEquipment.push_back("48F"); }},
+        {"palletPreference", [](LegacyConfig& c) { reverse(c.palletPreference.begin(), c.palletPreference.end()); }},
+        {"pullForwardDays", [](LegacyConfig& c) { c.pullForwardDays = 11; }},
+        {"defaultParameter set", [parameter](LegacyConfig& c) { c.defaultParameter = parameter; }},
+    };
+    const vector<pair<string, Change>> parameterChanges = {
+        {"defaultParameter.name", withParameter([](DefaultParameterInput& p) { p.name = "PARAM2"; })},
+        {"defaultParameter.value", withParameter([](DefaultParameterInput& p) { p.value = "2"; })},
+        {"defaultParameter.source", withParameter([](DefaultParameterInput& p) { p.source = "FILE"; })},
+        {"defaultParameter.overrideValue", withParameter([](DefaultParameterInput& p) { p.overrideValue = "3"; })},
+    };
+    const LegacyConfig base;
+    REQUIRE(base.validation.pallets.size() >= 1);
+    REQUIRE(base.palletPreference.size() >= 2);
+    const string baseConfig = legacyConfigFingerprint(base);
+    for (const auto& [field, change] : changes) {
+        CAPTURE(field);
+        LegacyConfig changed = base;
+        change(changed);
+        CHECK(legacyConfigFingerprint(changed) != baseConfig);
+    }
+    LegacyConfig withBaseParameter = base;
+    withBaseParameter.defaultParameter = parameter;
+    const string baseParameter = legacyConfigFingerprint(withBaseParameter);
+    for (const auto& [field, change] : parameterChanges) {
+        CAPTURE(field);
+        LegacyConfig changed = base;
+        change(changed);
+        CHECK(legacyConfigFingerprint(changed) != baseParameter);
+    }
+
+    // Through the frozen snapshot as well, for the field the 3 Dec mutation run dropped (M12).
+    LegacyConfig equipment;
+    equipment.reservations = {"48F", {"53F", "48F"}};
+    CHECK(freeze("configEquipment", Day{}, equipment).fingerprint != freeze("configBase", Day{}).fingerprint);
+
+    // Read only to name the master in a message, so it is not part of the fingerprint.
+    LegacyConfig masterPath;
+    masterPath.validation.productMasterPath = "elsewhere.csv";
+    CHECK(legacyConfigFingerprint(masterPath) == baseConfig);
 }
 
 TEST_CASE("UT-10-06: a file changed after freezing is detected, and the run keeps the frozen copy") {
