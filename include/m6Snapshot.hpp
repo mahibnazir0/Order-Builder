@@ -62,7 +62,8 @@ struct LegacySnapshot {
 
 // SHA-256 of the configuration a run reads, the default-parameter record included, so a changed
 // value changes the snapshot fingerprint and invalidates evidence tied to it. Floating-point
-// settings are recorded in exact hexadecimal text, never as numbers.
+// settings are recorded as their exact integer mantissa and power of two, the same text on every
+// compiler, never as numbers.
 std::string legacyConfigFingerprint(const LegacyConfig& config);
 
 // Refuses an unreadable file, a file M5's reader refuses, a REQUEST_ID M5 cannot date, and a

@@ -6,9 +6,11 @@
 #include "m6Canonical.hpp"
 #include "placeholder_importer.hpp"
 
-#include <cstdio>
+#include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -24,10 +26,25 @@ optional<string> fileBytes(const string& path) {
     return string(istreambuf_iterator<char>(file), istreambuf_iterator<char>());
 }
 
+// The exact binary64 value as its odd integer mantissa and power of two ("75p2" is 75 x 2^2 = 300),
+// or "0", "-0", "inf", "-inf", "nan". Read from the bits, so no library's number formatting (which
+// differs between MSVC and glibc for "%a") decides the fingerprint.
 string exactText(double value) {
-    char buffer[64];
-    snprintf(buffer, sizeof buffer, "%a", value);
-    return buffer;
+    static_assert(numeric_limits<double>::is_iec559 && sizeof(double) == sizeof(uint64_t), "binary64 expected");
+    uint64_t bits = 0;
+    memcpy(&bits, &value, sizeof bits);
+    const string sign = (bits >> 63) != 0 ? "-" : "";
+    const int biasedExponent = static_cast<int>((bits >> 52) & 0x7FF);
+    uint64_t mantissa = bits & ((uint64_t{1} << 52) - 1);
+    if (biasedExponent == 0x7FF) return mantissa != 0 ? "nan" : sign + "inf";
+    if (biasedExponent == 0 && mantissa == 0) return sign + "0";
+    int exponent = biasedExponent == 0 ? -1074 : biasedExponent - 1075;
+    if (biasedExponent != 0) mantissa |= uint64_t{1} << 52;
+    while ((mantissa & 1) == 0) {
+        mantissa >>= 1;
+        ++exponent;
+    }
+    return sign + to_string(mantissa) + "p" + to_string(exponent);
 }
 
 // Collects the source text of every STR[i].TRANS, in array order. A number keeps its exact text;

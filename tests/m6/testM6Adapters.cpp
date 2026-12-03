@@ -85,6 +85,61 @@ TEST_CASE("UT-10-05: one character changed in any input or the configuration cha
     CHECK(freeze("threshold", Day{}, threshold).fingerprint != base);
 }
 
+TEST_CASE("UT-10-12 PROPOSED: the legacy snapshot fingerprint of a fixed synthetic day is the same literal on every compiler") {
+    // Synthetic day, written byte for byte (binary mode, LF only), and a fully stated
+    // configuration. The pallet values include 0.1, which has no short exact decimal form.
+    LegacyConfig config;
+    config.validation.pallet_warn_threshold = 300.0;
+    config.validation.allowed_uom = {"CS"};
+    config.validation.allowed_ship_cond = {"TL"};
+    config.validation.allowedEquipSizes = {"53F"};
+    config.validation.pallets = {{"PX2", 0.5, 1.0, 10.0, 0.1}, {"PX1", 48.0, 5.5, 48.0, 40.0}};
+    config.reservations = {"53F", {"53F"}};
+    config.palletPreference = {"PX1", "PX2"};
+    config.pullForwardDays = 10;
+    config.defaultParameter = nullopt;
+
+    // Oracle, written by hand from the canonical form (spec 6.4: keys sorted, sorted arrays by
+    // their text): every binary64 setting as its odd integer mantissa and power of two, so
+    // 300 = 75 x 2^2, 0.1 = 3602879701896397 x 2^-55. The hashes are SHA-256 of these exact bytes,
+    // computed outside the code under test.
+    const string expectedConfigText =
+        R"({"allowed_equip_sizes":["53F"],"allowed_ship_cond":["TL"],"allowed_uom":["CS"],"default_equipment":"53F",)"
+        R"("default_parameter":{"known":false,"name":"DEFAULT_PARAMETER_UNKNOWN","override":null,"precedence_applied":false,)"
+        R"("source":"","value":""},"known_equipment":["53F"],"pallet_preference":["PX1","PX2"],"pallet_warn_threshold":"75p2",)"
+        R"("pallets":[["PX1","3p4","11p-1","3p4","5p3"],["PX2","1p-1","1p0","5p1","3602879701896397p-55"]],"pull_forward_days":10})";
+    const string expectedConfig = "6cf05947252c55e699c8f29a7c45f81fcfdb5817020b6fdc1c54d322b37cf766";
+    CHECK(sha256Hex(expectedConfigText) == expectedConfig);
+    CHECK(legacyConfigFingerprint(config) == expectedConfig);
+
+    const string demand =
+        R"({"REQUEST_ID":"#STR_PA4400_20261125154458#","STR":[{"IDPR":"R1","BNFPO":10,"LOCFRNO":"2027","LOCTONO":"2528",)"
+        R"("MATNR":"UFX-PROD","DATFR_TA":"2026-11-27","DATTO_TA":"2026-11-27","SHIP_COND":"TL","PLANNER_SNP":"S1",)"
+        R"("CONFIRMED_DATE":"2026-11-27","AVAIL_DATE":"2026-11-27","TPRIO":1,"TRANS":250,"AVAIL_QTY":0,"UNITOFMEAS":"CS",)"
+        R"("CTL_DATE":"2026-11-27"}],"CTL":[{"ZDATE":"","ZDAY":"WEDNESDAY","LEVEL_LOAD_START":2,"LEVEL_LOAD_END":6,"AUTO_O2":2}],"DNM":[]})";
+    const string product =
+        "ID,Description,Length,Width,Height,Strength,UoM,Weight,Cases_Layer,Layers_Unit_Load,Cases_Unit_Load,Pallet_ID\n"
+        "UFX-PROD,Synthetic,40,48,50,5,CS,2,10,10,100,TLD\n";
+    const string placeholder =
+        R"({"PHOLDER":[{"LOCFRNO":"2027","LOCTONO":"2528","SHIP_COND":"TL","DATFR_TA":"2026-11-27","DATTO_TA":"2026-11-27",)"
+        R"("ZZNA_EQUIP_SIZE":"53F","NO_OF_LOADS":1,"EBELN":""}]})";
+    const filesystem::path folder = testTemp::runTempFolder() / "m6_pinnedFingerprint";
+    filesystem::create_directories(folder);
+    const LegacyInputPaths paths{(folder / "demand.json").string(), (folder / "products.csv").string(),
+                                 (folder / "placeholder.json").string()};
+    ofstream(paths.demand, ios::binary) << demand;
+    ofstream(paths.product, ios::binary) << product;
+    ofstream(paths.placeholder, ios::binary) << placeholder;
+
+    const Parsed<LegacySnapshot> snapshot = freezeLegacy(paths, config);
+    REQUIRE_MESSAGE(snapshot.ok(), (snapshot.error ? snapshot.error->reason : ""));
+    CHECK(snapshot.value->files[0].sha256 == "fe47302183569e8e5ddf0beee41231a8cab7df346422f4a24daf233eb0ff8a6f");
+    CHECK(snapshot.value->files[1].sha256 == "14a39c99607a9bd729bf40958f7795454557c7fd90a742e4f332b6c578f3c7ae");
+    CHECK(snapshot.value->files[2].sha256 == "0a1a6add52e3dc01c05372aa594794c063a8bb7fb791f8f964fcb5bf67fd5e61");
+    CHECK(snapshot.value->configFingerprint == expectedConfig);
+    CHECK(snapshot.value->fingerprint == "fc06223e9a1a8dd67c132a6a67ecb1ba610c640ae592ad35fedd410ddf1e57dd");
+}
+
 TEST_CASE("UT-10-06: a file changed after freezing is detected, and the run keeps the frozen copy") {
     const LegacyInputPaths paths = write("frozen", Day{});
     const LegacySnapshot snapshot = *freezeLegacy(paths, {}).value;
