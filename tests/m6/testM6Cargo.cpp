@@ -8,6 +8,7 @@
 #include "converter.hpp"
 #include "m6LaneDatePlanner.hpp"
 #include "m6RunOrchestrator.hpp"
+#include "m6T3Projection.hpp"
 #include "stackRules.hpp"
 
 #include <algorithm>
@@ -110,7 +111,13 @@ TEST_CASE("UT-31-03: M5's proportional weight gives 525 lb for 250 CS (M5 pin on
     product.cases_unit_load = 100;
     product.pallet_id = "TLD";
     product.palletWeightLb = 10.0;
-    CHECK(ob::Converter::to_weight_lb(2.5, product, {}) == doctest::Approx(525.0));
+    // Exact, no tolerance: every value here is a whole or half pound, exact in binary floating point.
+    // Per unit: 210 + 210 + 105.
+    CHECK(ob::Converter::to_weight_lb(1.0, product, {}) == 210.0);
+    CHECK(ob::Converter::to_weight_lb(0.5, product, {}) == 105.0);
+    const double m5Gross = ob::Converter::to_weight_lb(2.5, product, {});
+    CHECK(m5Gross == 525.0);
+    CHECK(static_cast<int64_t>(m5Gross * 100) == 52500);
     int64_t m6Total = 0;
     for (const HandlingUnitRecord& unit : build("250").units) m6Total += unit.gross.count();
     CHECK(m6Total == 53000);
@@ -130,8 +137,45 @@ TEST_CASE("UT-31-13: a partial unit load carries a whole deck: 250 CS weigh 530 
     for (const HandlingUnitRecord& unit : result.units) request.units.push_back(PlanUnit{unit, {"G", "B", "S"}, false, 100});
     const LaneDatePlan plan = planLaneDate(request);
     REQUIRE(plan.trucks.size() == 1);
-    CHECK(plan.trucks[0].unitIndices.size() == 2);
-    CHECK(plan.trucks[0].gross < Hundredths(52700));
+    CHECK(plan.trucks[0].unitIndices == vector<size_t>{0, 1});
+    CHECK(plan.trucks[0].gross == Hundredths(42000));
+
+    // Through the run: the refused full load leaves no hold and nothing to send; only the two whole
+    // units are held, and the half unit on its deck stays unheld.
+    RunInputs inputs{{PlanSource{"P-001", "L1", "CS", cases("250"), friday, friday, ufxProd(), {"G", "B", "S"}, false, {}}},
+                     {request.slots.front()},
+                     "synthetic"};
+    RunConfig config;
+    config.runId = "run-1";
+    config.snapshotFingerprint = "fp";
+    const RunResult run = std::move(*runPlan(inputs, config).value);
+    const LedgerEntry& entry = *run.ledger.entry({"P-001", "CS"});
+    CHECK(entry.heldTotal == cases("200"));
+    CHECK(entry.unheld == cases("50"));
+    REQUIRE(run.laneDates.size() == 1);
+    REQUIRE(run.laneDates[0].candidates.size() == 1);
+    const CandidateKey key = run.laneDates[0].candidates[0];
+    const vector<HandlingUnitRecord>& held = run.store.find(key)->content().handlingUnits;
+    REQUIRE(held.size() == 2);
+    int64_t gross = 0;
+    for (const HandlingUnitRecord& unit : held) {
+        CHECK(unit.cargoForm == CargoForm::WholeUnitLoad);
+        CHECK(unit.constituents.front().quantity == cases("100"));
+        CHECK(run.ledger.isUnitHeld(unit.huId));
+        gross += unit.gross.count();
+    }
+    CHECK(held[0].huId != held[1].huId);
+    CHECK(gross == 42000);
+    const T3Projection projection = projectForT3(run.store, key);
+    REQUIRE(projection.json);
+    CHECK(projection.json->find("PARTIAL_UNIT_LOAD_ON_DECK") == string::npos);
+    for (const HandlingUnitRecord& unit : held) CHECK(projection.json->find(unit.huId) != string::npos);
+    for (const HandlingUnitRecord& unit : result.units) {
+        if (unit.cargoForm == CargoForm::PartialUnitLoadOnDeck) {
+            CHECK_FALSE(run.ledger.isUnitHeld(unit.huId));
+            CHECK(projection.json->find(unit.huId) == string::npos);
+        }
+    }
 }
 
 TEST_CASE("UT-31-14: the full deck tare decides the best required load at 419.99, 529.99 and 530.00 lb") {

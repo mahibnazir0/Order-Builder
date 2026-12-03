@@ -80,6 +80,21 @@ TEST_CASE("UT-21-02: a requested date outside the CTL window is AUTHORIZED, the 
     REQUIRE(countOf(result.messages, MessageCode::X_OUTSIDE_LEVEL_LOAD_WINDOW) == 1);
     for (const LaneDateStatus& status : result.statuses) CHECK(status.outsideLevelLoadWindow == (status.date == plusDays(2)));
     CHECK(codeSpec(MessageCode::X_OUTSIDE_LEVEL_LOAD_WINDOW).severity == Severity::Info);
+
+    // No cargo held back because of CTL: a source available and due on Sunday is held on Sunday's
+    // slot, one slot per authorized date (synthetic, on the UFX-7D truck).
+    RunInputs inputs{{PlanSource{"S-001", "L1", "CS", m6Fixtures::cases("30"), plusDays(2), plusDays(2), m6Fixtures::model7D(),
+                                 {"G-L1", "B1", "SITE-1"}, false, {}}},
+                     {},
+                     "UFX-CAL requested dates"};
+    for (const LaneDate& laneDate : result.authorized) inputs.slots.push_back(m6Fixtures::slot7D(laneDate.first, static_cast<int>(daysBetween(friday, laneDate.second))));
+    const RunResult run = std::move(*runPlan(inputs, m6Fixtures::config7D()).value);
+    CHECK(run.ledger.entry({"S-001", "CS"})->unheld.isZero());
+    CHECK(run.notHeld.empty());
+    for (const LaneDateOutcome& outcome : run.laneDates) {
+        CAPTURE(isoText(outcome.laneDate.second));
+        CHECK(outcome.candidates.size() == (outcome.laneDate.second == plusDays(2) ? 1u : 0u));
+    }
 }
 
 TEST_CASE("UT-21-03: a CTL-eligible date not requested is NOT_REQUESTED, an Info and not a conflict") {
