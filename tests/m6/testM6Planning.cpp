@@ -148,6 +148,28 @@ TEST_CASE("UT-60-04: filler removed from Friday goes back to the ledger and is r
     invalidate(result.store, result.ledger, fridayL1, "repair");
     CHECK(result.ledger.entry({"F-002", "CS"})->unheld == cases("60"));
     CHECK(serviceClassFor(plusDays(3), plusDays(3)) == ServiceClass::MustGo);
+
+    // Replan Monday from the ledger after the release: F-002's unheld quantity, on the UFX-7D Monday
+    // L1 slot. Every F-002 unit is now MUST_GO for its own due date and all 60 CS are held.
+    RunInputs monday = m6Fixtures::ordinary7D();
+    monday.sources.erase(remove_if(monday.sources.begin(), monday.sources.end(), [](const PlanSource& source) { return source.sourceRowId != "F-002"; }),
+                         monday.sources.end());
+    REQUIRE(monday.sources.size() == 1);
+    monday.sources[0].opening = result.ledger.entry({"F-002", "CS"})->unheld;
+    monday.slots = {m6Fixtures::slot7D("L1", 3)};
+    const RunResult replanned = runOf(monday);
+    const LaneDateOutcome* mondayL1 = outcomeOf(replanned, "L1", 3);
+    REQUIRE(mondayL1 != nullptr);
+    REQUIRE(mondayL1->candidates.size() == 1);
+    const vector<HandlingUnitRecord>& units = replanned.store.find(mondayL1->candidates.front())->content().handlingUnits;
+    CHECK(units.size() == 6);
+    for (const HandlingUnitRecord& unit : units) {
+        CHECK(unit.constituents.front().sourceRowId == "F-002");
+        CHECK(unit.constituents.front().serviceClass == ServiceClass::MustGo);
+        CHECK(unit.constituents.front().reason == HoldReason::Due);
+    }
+    CHECK(replanned.ledger.entry({"F-002", "CS"})->heldTotal == cases("60"));
+    CHECK(replanned.ledger.entry({"F-002", "CS"})->unheld.isZero());
 }
 
 TEST_CASE("UT-60-05: a row overdue at the first departure is required on it") {
