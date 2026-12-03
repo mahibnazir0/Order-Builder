@@ -304,11 +304,15 @@ string runInputsFingerprint(const RunInputs& inputs) {
                          .set("rotation_allowed", CanonicalValue::boolean(source.rotationAllowed))
                          .set("other_lanes", std::move(lanes)));
     }
+    // The capability is fingerprinted from the profile the planner reads, never from the caller's
+    // string, so a changed profile always changes the run fingerprint. The slot's placeholder index
+    // is provenance only and is not read by the run.
     CanonicalValue slots = CanonicalValue::sortedArray();
     for (const PlannedSlot& slot : inputs.slots) {
         slots.push(CanonicalValue::orderedArray({CanonicalValue::string(slot.slot.slotId), CanonicalValue::string(slot.slot.laneId),
                                                  CanonicalValue::date(slot.slot.date), integer(slot.slot.position),
-                                                 CanonicalValue::string(slot.slot.equipment), CanonicalValue::string(slot.capabilityFingerprint)}));
+                                                 CanonicalValue::string(slot.slot.equipment), CanonicalValue::boolean(slot.slot.equipmentDefaulted),
+                                                 CanonicalValue::string(capabilityFingerprint(slot.profile))}));
     }
     const Parsed<string> text = canonicalJson(CanonicalValue::object()
                                                   .set("sources", std::move(sources))

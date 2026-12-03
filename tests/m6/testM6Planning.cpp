@@ -11,6 +11,7 @@
 #include "m6Stacks.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <sstream>
@@ -499,6 +500,78 @@ TEST_CASE("UT-63-16: filler never displaces required cargo from a slot (proposal
     const LaneDatePlan plan = chooseLaneDatePlan(request);
     REQUIRE(plan.trucks.size() == 1);
     CHECK(request.units[plan.trucks[0].unitIndices.front()].unit.huId == "REQ");
+}
+
+TEST_CASE("UT-10-05 UT-92-03: changing any one RunInputs, PlanSource or Slot field changes the run-input fingerprint") {
+    using Change = function<void(RunInputs&)>;
+    const auto source = [](function<void(PlanSource&)> change) { return Change([change](RunInputs& inputs) { change(inputs.sources[0]); }); };
+    const auto model = [](function<void(UnitLoadModel&)> change) { return Change([change](RunInputs& inputs) { change(inputs.sources[0].model); }); };
+    const auto slot = [](function<void(PlannedSlot&)> change) { return Change([change](RunInputs& inputs) { change(inputs.slots[0]); }); };
+    // The capability string is left stale on purpose: the fingerprint must follow the profile.
+    const auto profile = [](function<void(TrailerProfile&)> change) { return Change([change](RunInputs& inputs) { change(inputs.slots[0].profile); }); };
+    const vector<pair<string, Change>> changes = {
+        {"source.sourceRowId", source([](PlanSource& s) { s.sourceRowId = "A-001x"; })},
+        {"source.laneId", source([](PlanSource& s) { s.laneId = "L9"; })},
+        {"source.nativeUom", source([](PlanSource& s) { s.nativeUom = "DIS"; })},
+        {"source.opening", source([](PlanSource& s) { s.opening = cases("81"); })},
+        {"source.available date", source([](PlanSource& s) { s.available = plusDays(-1); })},
+        {"source.available empty", source([](PlanSource& s) { s.available = nullopt; })},
+        {"source.due", source([](PlanSource& s) { s.due = plusDays(1); })},
+        {"source.model.formKnown", model([](UnitLoadModel& m) { m.formKnown = false; })},
+        {"source.model.casesPerUnitLoad", model([](UnitLoadModel& m) { m.casesPerUnitLoad = 11; })},
+        {"source.model.caseWeight", model([](UnitLoadModel& m) { m.caseWeight = Hundredths(2001); })},
+        {"source.model.deckTare value", model([](UnitLoadModel& m) { m.deckTare = Hundredths(1001); })},
+        {"source.model.deckTare empty", model([](UnitLoadModel& m) { m.deckTare = nullopt; })},
+        {"source.model.palletCode", model([](UnitLoadModel& m) { m.palletCode = "P84"; })},
+        {"source.model.footprintLength", model([](UnitLoadModel& m) { m.footprintLength = Hundredths(4801); })},
+        {"source.model.footprintWidth", model([](UnitLoadModel& m) { m.footprintWidth = Hundredths(4001); })},
+        {"source.model.height", model([](UnitLoadModel& m) { m.height = Hundredths(5001); })},
+        {"source.model.requestedForm", model([](UnitLoadModel& m) { m.requestedForm = "HAND_STACKED"; })},
+        {"source.model.cri", model([](UnitLoadModel& m) { m.cri = 1; })},
+        {"source.group.groupId", source([](PlanSource& s) { s.group.groupId = "G-other"; })},
+        {"source.group.building", source([](PlanSource& s) { s.group.building = "B2"; })},
+        {"source.group.site", source([](PlanSource& s) { s.group.site = "SITE-2"; })},
+        {"source.rotationAllowed", source([](PlanSource& s) { s.rotationAllowed = true; })},
+        {"source.otherEligibleLanes", source([](PlanSource& s) { s.otherEligibleLanes = {"L2"}; })},
+        {"slot.slotId", slot([](PlannedSlot& s) { s.slot.slotId += "x"; })},
+        {"slot.laneId", slot([](PlannedSlot& s) { s.slot.laneId = "L9"; })},
+        {"slot.date", slot([](PlannedSlot& s) { s.slot.date = plusDays(1); })},
+        {"slot.position", slot([](PlannedSlot& s) { s.slot.position = 1; })},
+        {"slot.equipment", slot([](PlannedSlot& s) { s.slot.equipment = "48F"; })},
+        {"slot.equipmentDefaulted", slot([](PlannedSlot& s) { s.slot.equipmentDefaulted = true; })},
+        {"slot.profile.name", profile([](TrailerProfile& p) { p.name = "UFX-7E"; })},
+        {"slot.profile.usableLength", profile([](TrailerProfile& p) { p.usableLength = Hundredths(24001); })},
+        {"slot.profile.usableWidth", profile([](TrailerProfile& p) { p.usableWidth = Hundredths(10001); })},
+        {"slot.profile.insideHeight", profile([](TrailerProfile& p) { p.insideHeight = Hundredths(11001); })},
+        {"slot.profile.payload", profile([](TrailerProfile& p) { p.payload = Hundredths(210001); })},
+        {"slot.profile.unitLoadCap value", profile([](TrailerProfile& p) { p.unitLoadCapHundredths = 1001; })},
+        {"slot.profile.unitLoadCap empty", profile([](TrailerProfile& p) { p.unitLoadCapHundredths = nullopt; })},
+        {"slot.profile.conversions", profile([](TrailerProfile& p) { p.conversions.push_back({"usable_length", {6096, RoundingRule::Nearest, Hundredths(24000)}}); })},
+        {"inputs.requestedSource", [](RunInputs& inputs) { inputs.requestedSource = "CTL"; }},
+        {"inputs.sources one more", [](RunInputs& inputs) { inputs.sources.push_back(inputs.sources[0]); inputs.sources.back().sourceRowId = "Z-999"; }},
+        {"inputs.slots one fewer", [](RunInputs& inputs) { inputs.slots.pop_back(); }},
+    };
+    const RunInputs base = m6Fixtures::holiday7D();
+    const string baseFingerprint = runInputsFingerprint(base);
+    for (const auto& [field, change] : changes) {
+        CAPTURE(field);
+        RunInputs changed = base;
+        change(changed);
+        CHECK(runInputsFingerprint(changed) != baseFingerprint);
+    }
+
+    // Read by nothing in the run, so they leave it unchanged: the caller's capability string (the
+    // profile decides), the slot's placeholder index (provenance) and the model's rotation flag
+    // (the source's rotationAllowed is the one the run uses).
+    RunInputs staleString = base;
+    staleString.slots[0].capabilityFingerprint = "stale";
+    CHECK(runInputsFingerprint(staleString) == baseFingerprint);
+    RunInputs placeholder = base;
+    placeholder.slots[0].slot.placeholderIndex += 1;
+    CHECK(runInputsFingerprint(placeholder) == baseFingerprint);
+    RunInputs modelRotation = base;
+    modelRotation.sources[0].model.rotationAllowed = !modelRotation.sources[0].model.rotationAllowed;
+    CHECK(runInputsFingerprint(modelRotation) == baseFingerprint);
 }
 
 TEST_CASE("UT-64-01 UT-64-02: every commit of a date comes before any lane-date of a later date plans") {
