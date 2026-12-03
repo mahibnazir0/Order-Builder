@@ -187,7 +187,9 @@ TEST_CASE("UT-10-05: each LegacyConfig field changed on its own changes the conf
     REQUIRE(base.palletPreference.size() >= 2);
     const string baseConfig = legacyConfigFingerprint(base);
     for (const auto& [field, change] : changes) {
-        CAPTURE(field);
+        // A structured binding cannot be captured by doctest's lambda in C++17 (Clang -Wc++20-extensions).
+        const string& fieldName = field;
+        CAPTURE(fieldName);
         LegacyConfig changed = base;
         change(changed);
         CHECK(legacyConfigFingerprint(changed) != baseConfig);
@@ -196,7 +198,9 @@ TEST_CASE("UT-10-05: each LegacyConfig field changed on its own changes the conf
     withBaseParameter.defaultParameter = parameter;
     const string baseParameter = legacyConfigFingerprint(withBaseParameter);
     for (const auto& [field, change] : parameterChanges) {
-        CAPTURE(field);
+        // A structured binding cannot be captured by doctest's lambda in C++17 (Clang -Wc++20-extensions).
+        const string& fieldName = field;
+        CAPTURE(fieldName);
         LegacyConfig changed = base;
         change(changed);
         CHECK(legacyConfigFingerprint(changed) != baseParameter);

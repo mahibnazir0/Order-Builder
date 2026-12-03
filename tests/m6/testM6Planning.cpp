@@ -592,7 +592,9 @@ TEST_CASE("UT-10-05 UT-92-03: changing any one RunInputs, PlanSource or Slot fie
     const RunInputs base = m6Fixtures::holiday7D();
     const string baseFingerprint = runInputsFingerprint(base);
     for (const auto& [field, change] : changes) {
-        CAPTURE(field);
+        // A structured binding cannot be captured by doctest's lambda in C++17 (Clang -Wc++20-extensions).
+        const string& fieldName = field;
+        CAPTURE(fieldName);
         RunInputs changed = base;
         change(changed);
         CHECK(runInputsFingerprint(changed) != baseFingerprint);
