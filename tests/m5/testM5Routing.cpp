@@ -7,11 +7,13 @@
 #include "floorPattern.hpp"
 #include "joiner.hpp"
 #include "m5Integration.hpp"
+#include "m5Physical.hpp"
 #include "m5Policy.hpp"
 #include "m5UnitLoads.hpp"
 #include "paramsFields.hpp"
 #include "pipeline.hpp"
 #include "placeholder_importer.hpp"
+#include "shipCalendar.hpp"
 #include "support/m5Evidence.hpp"
 #include "support/m5Fixtures.hpp"
 #include "../runTempFolder.hpp"
@@ -24,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 using namespace std;
 using namespace ob;
@@ -98,6 +101,180 @@ ProductRecord product(const string& id, int casesUnitLoad, const string& pallet 
 }
 
 }  // namespace
+
+TEST_CASE("UT-20-05: conflicting dated CTL rows refuse the planning window" * doctest::test_suite("m5")) {
+    const vector<CTLRecord> calendar{
+        {"", "WEDNESDAY", 2, 3, 2},
+        {"2026-11-25", "", 2, 4, 2},
+        {"2026-11-25", "", 2, 5, 2},
+    };
+    CHECK_THROWS_WITH_AS(planningWindow(calendar, "2026-11-25"),
+                         doctest::Contains("disagrees with"), invalid_argument);
+}
+
+TEST_CASE("UT-20-08: dated CTL rows with the same offsets resolve to one window" * doctest::test_suite("m5")) {
+    const CTLRecord weekday{"", "WEDNESDAY", 3, 3, 3};
+    const CTLRecord first{"2026-11-25", "", 2, 4, 2};
+    const CTLRecord second{"2026-11-25", "", 2, 4, 9};
+    const PlanningWindow single = planningWindow({weekday, first}, "2026-11-25");
+    CHECK(single.firstShipDate == "2026-11-27");
+    CHECK(single.lastShipDate == "2026-11-29");
+    for (const auto& calendar : {vector<CTLRecord>{weekday, first, second},
+                                 vector<CTLRecord>{weekday, second, first}}) {
+        const PlanningWindow duplicate = planningWindow(calendar, "2026-11-25");
+        CHECK(duplicate.fromDatedRow);
+        CHECK(duplicate.firstShipDate == single.firstShipDate);
+        CHECK(duplicate.lastShipDate == single.lastShipDate);
+    }
+}
+
+TEST_CASE("UT-10-02 UT-10-03: pipeline uses the request date and rejects a malformed request date" * doctest::test_suite("m5")) {
+    const m4SmallDay::SmallDay day("m5RequestDateRegression");
+    const PipelineResult valid = Pipeline::run(day.inputs);
+    CHECK(valid.reservationBook.window.planDate == "2026-08-04");
+    CHECK(valid.reservationBook.window.firstShipDate == "2026-08-06");
+    CHECK(valid.reservationBook.window.lastShipDate == "2026-08-07");
+    CHECK(valid.reservationBook.reservedTrucks == 2);
+
+    nlohmann::json demand;
+    {
+        ifstream in(day.inputs.demand_path);
+        REQUIRE(in);
+        in >> demand;
+    }
+    demand["REQUEST_ID"] = "#STR_PA4400_20260230100000#";
+    {
+        ofstream out(day.inputs.demand_path);
+        REQUIRE(out);
+        out << demand.dump();
+    }
+    CHECK_THROWS_WITH_AS(Pipeline::run(day.inputs), doctest::Contains("REQUEST_ID"), invalid_argument);
+}
+
+TEST_CASE("UT-12-04: a legacy booking on a lane without demand reserves slots but builds no truck" * doctest::test_suite("m5")) {
+    const m4SmallDay::SmallDay day("m5BookingWithoutDemand", "",
+        "," + m4SmallDay::SmallDay::placeholderJson("9", 2).dump());
+    const PipelineResult result = Pipeline::run(day.inputs);
+    REQUIRE(result.reservationCoverage.reservationsWithoutDemand.size() == 1);
+    const size_t index = result.reservationCoverage.reservationsWithoutDemand.front();
+    REQUIRE(index < result.reservationBook.reservations.size());
+    const Reservation& unused = result.reservationBook.reservations[index];
+    CHECK(unused.origin == "9");
+    CHECK(unused.shipDate == "2026-08-06");
+    CHECK(unused.trucks == 2);
+    CHECK(result.reservationCoverage.penaltyExposureTrucks == 2);
+    REQUIRE_FALSE(result.selectionPlan.trucks.empty());
+    for (const PlannedTruck& truck : result.selectionPlan.trucks) {
+        CHECK(result.segregation.groups.at(truck.groupIndex).key.locationFrom == "1");
+    }
+}
+
+TEST_CASE("UT-10-09 UT-30-08: blank and unsupported units retain their legacy exclusion reasons" * doctest::test_suite("m5")) {
+    auto blank = m4SmallDay::SmallDay::lineJson("GOOD", 5000, "TL");
+    blank["UNITOFMEAS"] = "";
+    blank["BNFPO"] = 20;
+    auto unsupported = blank;
+    unsupported["UNITOFMEAS"] = "XX";
+    unsupported["BNFPO"] = 30;
+    const m4SmallDay::SmallDay day("m5InvalidDemandUnits", "," + blank.dump() + "," + unsupported.dump());
+    const PipelineResult result = Pipeline::run(day.inputs);
+    struct ExpectedIssue {
+        int line;
+        const char* rule;
+        ValidationIssue::Severity severity;
+        const char* unstackedReason;
+    };
+    for (const auto& expected : {ExpectedIssue{2, "missing_fields", ValidationIssue::Severity::Error, "mandatory field"},
+                                 ExpectedIssue{3, "unknown_uom", ValidationIssue::Severity::Warning, "'XX' cannot be converted"}}) {
+        const auto issue = find_if(result.validation.issues.begin(), result.validation.issues.end(),
+            [&](const ValidationIssue& value) { return value.line_index == expected.line && value.rule == expected.rule; });
+        REQUIRE(issue != result.validation.issues.end());
+        CHECK(issue->severity == expected.severity);
+        CHECK(issue->matnr == "GOOD");
+        const auto lineIndex = static_cast<size_t>(expected.line);
+        CHECK(result.palletsForStacking.at(lineIndex) == 0.0);
+        const auto reported = find_if(result.stackReport.unstackedLines.begin(), result.stackReport.unstackedLines.end(),
+            [&](const ReportedLine& line) { return line.lineIndex == lineIndex; });
+        REQUIRE(reported != result.stackReport.unstackedLines.end());
+        CHECK(reported->reason.find(expected.unstackedReason) != string::npos);
+    }
+}
+
+TEST_CASE("UT-10-08: a zero product dimension is reported and excluded from stack building" * doctest::test_suite("m5")) {
+    const m4SmallDay::SmallDay day("m5ZeroProductDimension");
+    {
+        ofstream products(day.inputs.product_path);
+        REQUIRE(products);
+        products << "ID,Description,Length,Width,Height,Strength,UoM,Weight,"
+                    "Cases_Layer,Layers_Unit_Load,Cases_Unit_Load,Pallet_ID\n"
+                    "GOOD,Good,10,10,10,5,CS,20,4,2,8,TLD\n"
+                    "OTHER,Other,0,10,10,5,CS,30,4,2,8,TLD\n";
+    }
+    const PipelineResult result = Pipeline::run(day.inputs);
+    const auto issue = find_if(result.validation.issues.begin(), result.validation.issues.end(),
+        [](const ValidationIssue& value) { return value.matnr == "OTHER" && value.rule == "zero_dimension"; });
+    REQUIRE(issue != result.validation.issues.end());
+    CHECK(issue->severity == ValidationIssue::Severity::Warning);
+    CHECK(issue->line_index == 1);
+    CHECK(result.palletsForStacking.at(1) == 0.0);
+    CHECK(result.palletsForStacking.at(0) == 30.0);
+}
+
+TEST_CASE("UT-30-01 UT-30-02 UT-30-03 UT-31-02 UT-31-03: legacy case remainders keep dimensions and proportional weight" * doctest::test_suite("m5")) {
+    const m4SmallDay::SmallDay day("m5PartPalletRegression");
+    {
+        ofstream productFile(day.inputs.product_path);
+        ofstream pallets(day.inputs.palletPath);
+        REQUIRE(productFile);
+        REQUIRE(pallets);
+        productFile << "ID,Description,Length,Width,Height,Strength,UoM,Weight,"
+                       "Cases_Layer,Layers_Unit_Load,Cases_Unit_Load,Pallet_ID\n"
+                       "GOOD,Good,10,10,10,0,CS,2,25,4,100,TLD\n";
+        // Use a measured deck height so the legacy placeholder rule does not remove it.
+        pallets << "ID,Footprint_Length,Footprint_Width,Height,Weight\nTLD,48,40,5,10\n";
+    }
+    nlohmann::json demand;
+    {
+        ifstream in(day.inputs.demand_path);
+        REQUIRE(in);
+        in >> demand;
+    }
+    struct Example {
+        int cases;
+        vector<double> shares;
+        double weightLb;
+    };
+    for (const Example& example : vector<Example>{{200, {1.0, 1.0}, 420},
+                                                   {250, {0.5, 1.0, 1.0}, 525},
+                                                   {50, {0.5}, 105}}) {
+        CAPTURE(example.cases);
+        demand["STR"] = nlohmann::json::array({m4SmallDay::SmallDay::lineJson("GOOD", example.cases, "TL")});
+        {
+            ofstream out(day.inputs.demand_path);
+            REQUIRE(out);
+            out << demand.dump();
+        }
+        const PipelineResult result = Pipeline::run(day.inputs);
+        CHECK(result.pallets_per_line.at(0) == example.cases / 100.0);
+        REQUIRE(result.selectionItems.items.size() == example.shares.size());
+        vector<double> shares;
+        for (const SelectionItem& item : result.selectionItems.items) {
+            REQUIRE(item.lineUnitLoads.size() == 1);
+            const double share = item.lineUnitLoads.front();
+            shares.push_back(share);
+            CHECK(item.lineIndices == vector<size_t>{0});
+            CHECK(item.positions == 1);
+            CHECK(item.footprintLongIn == 48.0);
+            CHECK(item.footprintShortIn == 40.0);
+            CHECK(item.heightIn == 45.0);
+            CHECK(item.weightLb == doctest::Approx(210.0 * share));
+        }
+        sort(shares.begin(), shares.end());
+        CHECK(shares == example.shares);
+        CHECK(result.selectionItems.unitLoadsOut == example.cases / 100.0);
+        CHECK(result.selectionItems.weightOutLb == doctest::Approx(example.weightLb));
+    }
+}
 
 TEST_CASE("M5 delivery: Tom's two-truck lane ships four stacks through the integrated selector" * doctest::test_suite("m5")) {
     vector<SelectionItem> goods;
@@ -870,6 +1047,32 @@ TEST_CASE("U-DA-04/synthetic X-DATA-05: the pallet type is chosen by whole palle
     m5Evidence::note("expected", {"12 on 5/4: TLD 4 divides", "12 on 2/3: several, same pick either order", "7 on 2/3: none divides, 3.5 or 2.33 kept"});
 }
 
+TEST_CASE("UT-12-02 UT-30-04 UT-30-05 UT-30-06: legacy joins preserve pallet variants and resolve by divisibility" * doctest::test_suite("m5")) {
+    const ProductIndex index = Joiner::build_index({product("p", 168, "P168"), product("p", 84, "P84")});
+    vector<STRRecord> demand(3);
+    const vector<double> cases{252, 336, 100};
+    for (size_t line = 0; line < demand.size(); ++line) {
+        demand[line].matnr = "p";
+        demand[line].unitofmeas = "CS";
+        demand[line].trans = cases[line];
+    }
+    const JoinResult result = Joiner::join(demand, index, {"P84", "P168"});
+    REQUIRE(result.lines.size() == 3);
+    const vector<PalletTypeChoice> choices{PalletTypeChoice::DividesEvenly, PalletTypeChoice::SeveralDivide,
+                                          PalletTypeChoice::NoneDivides};
+    for (size_t line = 0; line < result.lines.size(); ++line) {
+        CAPTURE(cases[line]);
+        const JoinedLine& joined = result.lines[line];
+        REQUIRE(joined.matched);
+        REQUIRE(joined.palletTypes != nullptr);
+        REQUIRE(joined.palletTypes->size() == 2);
+        CHECK(joined.palletTypeChoice == choices[line]);
+        REQUIRE(joined.product != nullptr);
+        CHECK(joined.product->pallet_id == "P84");
+        CHECK(Converter::to_pallets(cases[line], "CS", *joined.product) == cases[line] / 84.0);
+    }
+}
+
 namespace {
 
 // Tom's 40 ft high-cube container, inside sizes as sent (smaller value of each range), in millimetres.
@@ -939,6 +1142,21 @@ TEST_CASE("U-DA-07/mmConversion: the container converts with 25.4 exactly and ke
     CHECK(shipped.trailerTypes.size() == 2);
     CHECK(shipped.trailerTypes.count("40STD") == 1);
     m5Evidence::note("expected", {"473.700787 x 92.519685 x 106.220472 in", "304.35 sq ft", "2694.03 cu ft"});
+}
+
+TEST_CASE("UT-00-13: metric and declared inch widths have different exact floor limits" * doctest::test_suite("m5")) {
+    const auto profile = m5::loadProfile(m5BlockWith(nlohmann::json::array({containerType()})));
+    const m5::TrailerCapability metric = profile.trailerTypes.at("40HC");
+    m5::TrailerCapability inches = metric;
+    inches.widthIn = 92.52;
+    // The 100 in side cannot rotate across either floor.
+    const auto fits = [](const m5::TrailerCapability& trailer, double width) {
+        const auto input = m5Fixtures::laneWith({m5Fixtures::unitOf("load", "A", 100, width, 50, 500)}, 1, trailer);
+        return m5::checkTruck(input, {0}, trailer, m5Fixtures::physicalSettings()).fits;
+    };
+    CHECK(fits(metric, 92.51));
+    CHECK_FALSE(fits(metric, 92.52));
+    CHECK(fits(inches, 92.52));
 }
 
 TEST_CASE("U-DA-07/rowPatterns: 48 x 40 stacks in the 92.52 in container: 80 and 88 in rows, never 96" * doctest::test_suite("m5")) {

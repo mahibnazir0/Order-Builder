@@ -1622,6 +1622,25 @@ TEST_CASE("U-FL-02/synthetic: 31 light TLD units: 30 have a fitting good; 31 hav
     m5Evidence::note("expected", {"30: rear 30, 9,000 lb, the 31st fits: NOT FULL", "31: rear 10, 9,300 lb: not full - no goods left"});
 }
 
+TEST_CASE("UT-03-06: the M5 text report distinguishes exhausted demand from remaining goods" * doctest::test_suite("m5")) {
+    vector<Atom> units;
+    for (int unit = 0; unit < 31; ++unit) units.push_back(unitOf("unit-" + to_string(unit), "A", 100, 20, 108, 300));
+    const M5LaneDateInput input = laneWith(units, 1);
+    const DemandSnapshot snapshot = *buildSnapshot(input).snapshot;
+    const M5PolicyProfile profile = syntheticProfile();
+    for (const size_t carried : {30u, 31u}) {
+        M5LaneOutcome outcome;
+        outcome.selected = oneTruck(input, carried);
+        outcome.fullness = evaluateFullness(*outcome.selected, snapshot, remainingAfterSelected(snapshot, *outcome.selected),
+                                            profile, physicalSettings());
+        const M5ReportData report = buildReportData(outcome, input, &profile, {});
+        REQUIRE(report.trucks.size() == 1);
+        const string label = "not full - no goods left";
+        CHECK((report.trucks.front().fullness == label) == (carried == units.size()));
+        CHECK((renderAscii(report).find(label) != string::npos) == (carried == units.size()));
+    }
+}
+
 TEST_CASE("U-FL-04/synthetic X-E2E-09 floor-limited needs a remaining display that provably does not fit" * doctest::test_suite("m5")) {
     vector<Atom> displays;
     for (int unit = 0; unit < 31; ++unit) displays.push_back(display("d" + to_string(100 + unit)));
@@ -1982,6 +2001,16 @@ TEST_CASE("U-CF-02/synthetic: X-DATE-01 the can-go window is the configured pull
     CHECK(shippedWithPrefix(shippedIds(narrower, input), "d10-") == 0);
     CHECK(eligibilityOf(input, "d10-100") == EligibilityReason::DueBeyondPullWindow);
     m5Evidence::note("expected", {"window 10: D+10 ships, D+11 and unavailable stay (15)", "window 11: D+11 ships", "window 9: D+10 stays"});
+}
+
+TEST_CASE("UT-61-11: legacy pull-forward accepts availability on the departure date" * doctest::test_suite("m5")) {
+    const vector<Atom> atoms = concat(fx30Units("today-", 1, "A", 0, dayAfter(4), dayAfter(0)),
+                                     fx30Units("tomorrow-", 1, "A", 0, dayAfter(4), dayAfter(1)));
+    const M5LaneDateInput input = laneWith(atoms, 1, kDefaultTrailer, true);
+    const M5LaneOutcome outcome = plan(input, syntheticProfile());
+    requireInvariants(outcome, input);
+    CHECK(shippedIds(outcome, input) == set<string>{"today-100"});
+    CHECK(eligibilityOf(input, "tomorrow-100") == EligibilityReason::NotAvailable);
 }
 
 TEST_CASE("X-DATE-01/synthetic: D, D+9 and D+10 fill one truck; D+11 stays out" * doctest::test_suite("m5")) {
