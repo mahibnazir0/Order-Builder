@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -160,36 +161,65 @@ private:
 
 LaneDatePlan planLaneDate(const LaneDateRequest& request) { return Planner(request, true).run(); }
 
-ob::m5::AllocationKey planKey(const LaneDateRequest& request, const LaneDatePlan& plan) {
-    ob::m5::AllocationKey key;
+PlanChoiceKey planKey(const LaneDateRequest& request, const LaneDatePlan& plan) {
+    PlanChoiceKey key;
     key.shippedByClass = {0, 0};
-    key.loadedTrucks = static_cast<long long>(plan.trucks.size());
+    key.loadedTrucks = static_cast<int64_t>(plan.trucks.size());
+    const auto addTo = [&key](int64_t& total, optional<int64_t> amount) {
+        const optional<int64_t> sum = amount ? checkedAdd(total, *amount) : nullopt;
+        if (sum) total = *sum;
+        key.amountsInRange = key.amountsInRange && sum.has_value();
+    };
     for (const PlannedTruck& truck : plan.trucks) {
         vector<string> members;
         for (const size_t index : truck.unitIndices) {
             const PlanUnit& unit = request.units[index];
             key.shippedByClass[isRequired(unit) ? 0 : 1] += unit.unitLoadHundredths * 10;
-            key.shippedWeightLb += static_cast<long double>(unit.unit.gross.count()) / 100.0L;
-            key.shippedCubeCubicIn += static_cast<long double>(unit.unit.footprintLength.count()) * unit.unit.footprintWidth.count() *
-                                      unit.unit.height.count() / 1000000.0L;
+            addTo(key.shippedWeightHundredths, unit.unit.gross.count());
+            const optional<int64_t> area = checkedMultiply(unit.unit.footprintLength.count(), unit.unit.footprintWidth.count());
+            addTo(key.shippedCube, area ? checkedMultiply(*area, unit.unit.height.count()) : nullopt);
             for (const Constituent& part : unit.unit.constituents) key.records.emplace_back(part.sourceRowId, unit.unit.huId);
             members.push_back(unit.unit.huId);
         }
         sort(members.begin(), members.end());
-        if (key.membership.empty()) key.membership.emplace_back();
-        key.membership.front().push_back(std::move(members));
+        key.membership.push_back(std::move(members));
     }
     sort(key.records.begin(), key.records.end());
-    if (!key.membership.empty()) sort(key.membership.front().begin(), key.membership.front().end());
+    sort(key.membership.begin(), key.membership.end());
     return key;
 }
 
+namespace {
+
+// a x b for non-negative a and b, exactly, as (high, low) 64-bit halves.
+pair<uint64_t, uint64_t> wideProduct(int64_t left, int64_t right) {
+    const uint64_t a = static_cast<uint64_t>(left), b = static_cast<uint64_t>(right);
+    const uint64_t lowMask = 0xFFFFFFFFu;
+    const uint64_t lowLow = (a & lowMask) * (b & lowMask);
+    const uint64_t lowHigh = (a & lowMask) * (b >> 32);
+    const uint64_t highLow = (a >> 32) * (b & lowMask);
+    const uint64_t highHigh = (a >> 32) * (b >> 32);
+    const uint64_t middle = (lowLow >> 32) + (lowHigh & lowMask) + (highLow & lowMask);
+    return {highHigh + (lowHigh >> 32) + (highLow >> 32) + (middle >> 32), (middle << 32) | (lowLow & lowMask)};
+}
+
+}  // namespace
+
 bool betterPlan(const LaneDateRequest& request, const LaneDatePlan& left, const LaneDatePlan& right) {
-    ob::m5::TieOrder ties;
-    ties.bindingLimit = request.binding == BindingMeasure::Weight ? ob::m5::TieOrder::BindingLimit::Weight
-                                                                  : ob::m5::TieOrder::BindingLimit::Cube;
-    const auto comparator = ob::m5::makeComparator(ob::m5::ComparatorKind::M4Urgency, ties);
-    return comparator->better(planKey(request, left), planKey(request, right));
+    const PlanChoiceKey a = planKey(request, left);
+    const PlanChoiceKey b = planKey(request, right);
+    if (a.shippedByClass != b.shippedByClass) return a.shippedByClass > b.shippedByClass;
+    if (a.amountsInRange && b.amountsInRange) {
+        const bool byWeight = request.binding == BindingMeasure::Weight;
+        const int64_t amountA = a.loadedTrucks == 0 ? 0 : (byWeight ? a.shippedWeightHundredths : a.shippedCube);
+        const int64_t amountB = b.loadedTrucks == 0 ? 0 : (byWeight ? b.shippedWeightHundredths : b.shippedCube);
+        // fill A > fill B  <=>  amountA x trucksB > amountB x trucksA; a plan with no truck has fill 0.
+        const pair<uint64_t, uint64_t> fillA = wideProduct(amountA, b.loadedTrucks == 0 ? 1 : b.loadedTrucks);
+        const pair<uint64_t, uint64_t> fillB = wideProduct(amountB, a.loadedTrucks == 0 ? 1 : a.loadedTrucks);
+        if (fillA != fillB) return fillA > fillB;
+    }
+    if (a.records != b.records) return a.records < b.records;
+    return a.membership < b.membership;
 }
 
 LaneDatePlan chooseLaneDatePlan(const LaneDateRequest& request) {

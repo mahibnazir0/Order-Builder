@@ -302,6 +302,57 @@ TEST_CASE("UT-63-02: a plan serving every required unit beats one that adds fill
     CHECK_FALSE(betterPlan(request, moreFill, allRequired));
 }
 
+TEST_CASE("UT-63-02: at the planner seam the required-only plan wins when filler would take the mixed truck a required unit needs") {
+    // Synthetic lane-date: two 1,000 lb slots, one mixed same-site truck allowed. With filler, F1
+    // (building BB) rides the first truck and uses the mixed truck, so required R4 (BA) cannot join
+    // R3 (BB) on the second. Without filler, R3 and R4 share the second truck.
+    TrailerProfile thousandPounds = m6Fixtures::profile7D();
+    thousandPounds.payload = Hundredths(100000);
+    const vector<PlanUnit> units = {unitOf("R1", ServiceClass::MustGo, 10000, "GA", "BA"), unitOf("R2", ServiceClass::MustGo, 80000, "GA", "BA"),
+                                    unitOf("R3", ServiceClass::MustGo, 50000, "GB", "BB"), unitOf("R4", ServiceClass::MustGo, 50000, "GA", "BA"),
+                                    unitOf("F1", ServiceClass::CanGo, 10000, "GB", "BB")};
+    LaneDateRequest request = requestOf(units, 2, thousandPounds);
+    request.segregation.sameSiteMappingSupported = true;
+    const auto idsOf = [&](const PlannedTruck& truck) {
+        vector<string> ids;
+        for (const size_t index : truck.unitIndices) ids.push_back(units[index].unit.huId);
+        return ids;
+    };
+
+    const LaneDatePlan withFiller = planLaneDate(request);
+    REQUIRE(withFiller.trucks.size() == 2);
+    CHECK(idsOf(withFiller.trucks[0]) == vector<string>{"R1", "R2", "F1"});
+    CHECK(idsOf(withFiller.trucks[1]) == vector<string>{"R3"});
+    CHECK(withFiller.unplaced == vector<size_t>{3});
+
+    const LaneDatePlan chosen = chooseLaneDatePlan(request);
+    REQUIRE(chosen.trucks.size() == 2);
+    CHECK(idsOf(chosen.trucks[0]) == vector<string>{"R1", "R2"});
+    CHECK(idsOf(chosen.trucks[1]) == vector<string>{"R3", "R4"});
+    CHECK(chosen.unplaced == vector<size_t>{4});
+}
+
+TEST_CASE("UT-63-20 PROPOSED: an exact tie in fill is decided by the canonical records, never by floating-point rounding") {
+    // Weight-bound. Plan A: one truck, unit A of 0.03 lb. Plan B: three trucks, units B0, B1, B2 of
+    // 0.01, 0.01 and 0.07 lb. Both ship 3 required unit loads and fill exactly 3 hundredths per
+    // truck (3 / 1 = 9 / 3), so the records decide and A-src < B0-src. M5's long double fill makes
+    // B's 0.09 / 3 the larger on MSVC and on GCC.
+    vector<PlanUnit> units = {unitOf("A", ServiceClass::MustGo, 3), unitOf("B0", ServiceClass::MustGo, 1),
+                              unitOf("B1", ServiceClass::MustGo, 1), unitOf("B2", ServiceClass::MustGo, 7)};
+    units[0].unitLoadHundredths = 300;
+    LaneDateRequest request = requestOf(units, 3);
+    request.binding = BindingMeasure::Weight;
+    LaneDatePlan planA;
+    planA.trucks.push_back(PlannedTruck{request.slots[0], {0}, Hundredths(3), 300, {}, FullnessLabel::NotFullNoGoodsLeft});
+    LaneDatePlan planB;
+    for (size_t index = 1; index <= 3; ++index) {
+        planB.trucks.push_back(PlannedTruck{request.slots[index - 1], {index}, units[index].unit.gross, 100, {}, FullnessLabel::NotFullNoGoodsLeft});
+    }
+    CHECK(betterPlan(request, planA, planB));
+    CHECK_FALSE(betterPlan(request, planB, planA));
+    CHECK_FALSE(betterPlan(request, planA, planA));
+}
+
 TEST_CASE("UT-63-03: on a cube-bound lane a unit over the payload is still refused") {
     vector<PlanUnit> units = unitsOf("A", 2, ServiceClass::MustGo);
     units.push_back(unitOf("HEAVY", ServiceClass::MustGo, 200000));

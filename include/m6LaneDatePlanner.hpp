@@ -5,8 +5,9 @@
 // Each slot is filled with the required units first, then eligible filler, in canonical order.
 // A unit joins a truck only when payload, the unit-load cap, segregation and the floor check all
 // pass; the floor must return Fits with a validated witness, so every truck holds only a checked
-// set. Candidate plans are ranked by M5's comparator, unchanged (urgency classes, then fill on the
-// binding measure, then canonical records). No truck is made beyond the slots.
+// set. Candidate plans are ranked in the order of M5's urgency comparator (urgency classes, then
+// fill on the binding measure, then canonical records), on integers only. No truck is made beyond
+// the slots.
 //
 // Fullness follows the preview (H1): FULL only when every remaining eligible unit is proven not to
 // fit (payload or cap exceeded, or floor DoesNotFit). With nothing eligible left the truck is
@@ -25,6 +26,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ob::m6 {
@@ -71,11 +73,30 @@ struct LaneDatePlan {
 
 LaneDatePlan planLaneDate(const LaneDateRequest& request);
 
-// M5's allocation key for a plan: shipped thousandths of a unit load per class (required, then
-// filler), loaded trucks, weight and cube, and the canonical records.
-ob::m5::AllocationKey planKey(const LaneDateRequest& request, const LaneDatePlan& plan);
+// The key a plan is ranked by, in integers only (no floating point in an M6 decision).
+struct PlanChoiceKey {
+    std::vector<std::int64_t> shippedByClass;  // thousandths of a unit load: required, then filler
+    std::int64_t loadedTrucks = 0;
+    std::int64_t shippedWeightHundredths = 0;  // 0.01 lb
+    std::int64_t shippedCube = 0;              // sum of length x width x height, each in 0.01 in
+    bool amountsInRange = true;                // false when a weight or cube sum would overflow int64
+    std::vector<std::pair<std::string, std::string>> records;  // (source row, unit ID), sorted
+    std::vector<std::vector<std::string>> membership;          // each truck's sorted unit IDs, sorted
+};
 
-// True when M5's comparator ranks `left` strictly better than `right`.
+PlanChoiceKey planKey(const LaneDateRequest& request, const LaneDatePlan& plan);
+
+// True when `left` ranks strictly better than `right`. The order is M5's M4-urgency comparator as
+// M6 calls it (no building groups), with the fill compared exactly:
+//  1. shippedByClass, required then filler: lexicographically more wins.
+//  2. fill on the binding measure (weight or cube amount per loaded truck): higher wins, compared
+//     as leftAmount x rightTrucks against rightAmount x leftTrucks with exact 128-bit products, no
+//     division. A plan with no truck has fill 0. When either amount is out of range this step is
+//     a tie.
+//  3. records: lexicographically smaller wins.
+//  4. membership: lexicographically smaller wins.
+// An exact tie in step 2 falls through to step 3, where M5's long double fill could break it
+// differently per compiler.
 bool betterPlan(const LaneDateRequest& request, const LaneDatePlan& left, const LaneDatePlan& right);
 
 // The better of the plan with filler and the plan with required units only, by betterPlan.
