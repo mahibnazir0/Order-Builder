@@ -312,6 +312,7 @@ add_library(ob_m6 STATIC
   src/m6Segregation/m6Segregation.cpp
   src/m6LaneDatePlanner/m6LaneDatePlanner.cpp
   src/m6RunOrchestrator/m6RunOrchestrator.cpp
+  src/m6LegacyRun/m6LegacyRun.cpp
   src/m6Invalidation/m6Invalidation.cpp
   src/m6T3Projection/m6T3Projection.cpp
   src/m6M7Interface/m6M7Interface.cpp

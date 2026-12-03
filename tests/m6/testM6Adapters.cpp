@@ -8,8 +8,10 @@
 #include "m6HandlingUnits.hpp"
 #include "m6Ctl.hpp"
 #include "m6Joins.hpp"
+#include "m6LegacyRun.hpp"
 #include "m6Slots.hpp"
 #include "m6Snapshot.hpp"
+#include "m6T3Projection.hpp"
 #include "shipCalendar.hpp"
 
 #include <algorithm>
@@ -574,6 +576,121 @@ TEST_CASE("UT-30-12: an explicit order-item PalletID wins over divisibility and 
                                                            ServiceClass::MustGo, HoldReason::Due}, model).value;
     REQUIRE(units.units.size() == 2);
     for (const HandlingUnitRecord& unit : units.units) CHECK(unit.palletId == "P168");
+}
+
+TEST_CASE("UT-30-12 UT-31-13 UT-92-03: the legacy run entry keeps the explicit PalletID through the run, with the full deck tare and its own fingerprint") {
+    // Synthetic UFX-PROD-2V day: one line of 252 CS assigned P168 although P84 is the configured
+    // preference; one 53F booking on Friday; measures 2 lb per case, a 10 lb deck, 48 x 40 x 50 in.
+    Day day;
+    day.productRows = {"UFX-PROD-2V,Synthetic,40,48,50,5,CS,2,10,10,84,P84", "UFX-PROD-2V,Synthetic,40,48,50,5,CS,2,10,10,168,P168"};
+    day.demandRows = {strRow("R1", "UFX-PROD-2V", "2026-11-27", "252")};
+    LegacyRunSettings settings;
+    settings.config.palletPreference = {"P84", "P168"};
+    settings.equipment.catalogue["53F"] =
+        CapabilityInput{Hundredths(24000), Hundredths(10000), Hundredths(11000), Hundredths(210000), int64_t{1000}, false, false};
+    settings.equipment.defaultCode = "53F";
+    const UnitLoadMeasures measures{Hundredths(200), Hundredths(1000), Hundredths(4800), Hundredths(4000), Hundredths(5000), 0, false};
+    settings.measures.insert({{"UFX-PROD-2V", "P84"}, measures});
+    settings.measures.insert({{"UFX-PROD-2V", "P168"}, measures});
+    settings.assignedPalletIds["R1/10"] = "P168";
+    RunConfig config;
+    config.runId = "run-1";
+    config.snapshotFingerprint = "caller-value-is-ignored";
+
+    const Parsed<LegacyRun> parsed = runLegacy(write("legacyRun", day), settings, config);
+    REQUIRE_MESSAGE(parsed.ok(), (parsed.error ? parsed.error->reason : ""));
+    const LegacyRun& legacy = *parsed.value;
+    REQUIRE(legacy.run.laneDates.size() == 1);
+    REQUIRE(legacy.run.laneDates[0].candidates.size() == 1);
+    const CandidateKey key = legacy.run.laneDates[0].candidates[0];
+    const CandidateContent& candidate = legacy.run.store.find(key)->content();
+
+    // UT-30-12: P168 in every handling unit, the candidate and the T3 projection; 168 + 84 CS.
+    REQUIRE(candidate.handlingUnits.size() == 2);
+    const HandlingUnitRecord& whole = candidate.handlingUnits[0];
+    const HandlingUnitRecord& partial = candidate.handlingUnits[1];
+    CHECK(whole.palletId == "P168");
+    CHECK(partial.palletId == "P168");
+    CHECK(whole.constituents.front().quantity == qty("168"));
+    CHECK(partial.constituents.front().quantity == qty("84"));
+    // UT-31-13: the partial unit carries its whole 10 lb deck: 84 x 2 + 10 = 178 lb; whole 168 x 2 + 10 = 346 lb.
+    CHECK(whole.cargoForm == CargoForm::WholeUnitLoad);
+    CHECK(partial.cargoForm == CargoForm::PartialUnitLoadOnDeck);
+    CHECK(whole.gross == Hundredths(34600));
+    CHECK(partial.gross == Hundredths(17800));
+    CHECK(partial.tare == Hundredths(1000));
+    CHECK(partial.deckCount == 1);
+    const T3Projection projection = projectForT3(legacy.run.store, key);
+    REQUIRE(projection.json);
+    const auto occurrences = [&](const string& part) {
+        size_t count = 0;
+        for (size_t at = projection.json->find(part); at != string::npos; at = projection.json->find(part, at + 1)) ++count;
+        return count;
+    };
+    CHECK(occurrences(R"("pallet_id":"P168")") == 2);
+    CHECK(occurrences(R"("pallet_id":"P84")") == 0);
+    CHECK(occurrences(R"("gross_hundredths_lb":17800)") == 1);
+    CHECK(occurrences(R"("tare_hundredths_lb":1000)") == 2);
+    // The hold names the same two units and the whole 252 CS.
+    const LedgerEntry& entry = *legacy.run.ledger.entry({"R1/10", "CS"});
+    CHECK(entry.heldTotal == qty("252"));
+    CHECK(entry.unheld.isZero());
+    REQUIRE(entry.holds.size() == 1);
+    CHECK(legacy.run.ledger.isUnitHeld(whole.huId));
+    CHECK(legacy.run.ledger.isUnitHeld(partial.huId));
+    // The slot comes from the booking, with the catalogue's 53F profile.
+    REQUIRE(legacy.inputs.slots.size() == 1);
+    CHECK(candidate.slot.slotId == legacy.inputs.slots[0].slot.slotId);
+    CHECK(legacy.inputs.slots[0].profile.payload == Hundredths(210000));
+
+    // UT-92-03: the fingerprint is computed by the entry, never the caller's; it names the candidate;
+    // the same content at another path gives the same one; one input change gives another.
+    CHECK(legacy.config.snapshotFingerprint != "caller-value-is-ignored");
+    CHECK(legacy.config.snapshotFingerprint != legacy.snapshot.fingerprint);
+    CHECK(legacy.config.snapshotFingerprint.size() == 64);
+    CHECK(key.candidateId == candidateId(legacy.config.snapshotFingerprint, candidate.laneId, candidate.departureDate,
+                                         candidate.slot.slotId, candidate.slot.slotPosition));
+    CHECK(runLegacy(write("legacyRunOtherPath", day), settings, config).value->config.snapshotFingerprint ==
+          legacy.config.snapshotFingerprint);
+    Day oneMore = day;
+    oneMore.demandRows = {strRow("R1", "UFX-PROD-2V", "2026-11-27", "253")};
+    CHECK(runLegacy(write("legacyRunQuantity", oneMore), settings, config).value->config.snapshotFingerprint !=
+          legacy.config.snapshotFingerprint);
+    // Same files, different measures: only the run inputs differ, and the fingerprint still moves.
+    LegacyRunSettings heavier = settings;
+    heavier.measures.at({"UFX-PROD-2V", "P168"}).caseWeight = Hundredths(201);
+    CHECK(runLegacy(write("legacyRunMeasures", day), heavier, config).value->config.snapshotFingerprint !=
+          legacy.config.snapshotFingerprint);
+
+    // Without the assignment the configured preference decides (P84, three whole units).
+    LegacyRunSettings unassigned = settings;
+    unassigned.assignedPalletIds.clear();
+    const LegacyRun preferred = std::move(*runLegacy(write("legacyRunPreferred", day), unassigned, config).value);
+    REQUIRE(preferred.run.laneDates[0].candidates.size() == 1);
+    for (const HandlingUnitRecord& unit : preferred.run.store.find(preferred.run.laneDates[0].candidates[0])->content().handlingUnits) {
+        CHECK(unit.palletId == "P84");
+    }
+}
+
+TEST_CASE("UT-30-12: the legacy run entry reports an assigned PalletID the product does not list and plans nothing for it") {
+    Day day;
+    day.productRows = {"UFX-PROD-2V,Synthetic,40,48,50,5,CS,2,10,10,84,P84", "UFX-PROD-2V,Synthetic,40,48,50,5,CS,2,10,10,168,P168"};
+    day.demandRows = {strRow("R3", "UFX-PROD-2V", "2026-11-27", "252")};
+    LegacyRunSettings settings;
+    settings.equipment.catalogue["53F"] =
+        CapabilityInput{Hundredths(24000), Hundredths(10000), Hundredths(11000), Hundredths(210000), int64_t{1000}, false, false};
+    settings.assignedPalletIds["R3/10"] = "P999";
+    RunConfig config;
+    config.runId = "run-1";
+    const LegacyRun legacy = std::move(*runLegacy(write("legacyRunUnknownPallet", day), settings, config).value);
+    CHECK(legacy.inputs.sources.empty());
+    CHECK(legacy.run.ledger.entries().empty());
+    bool reported = false;
+    for (const Message& message : legacy.messages) {
+        reported = reported || (message.code == MessageCode::X_LEGACY_ROW_EXCLUDED && message.sourceRows == vector<string>{"R3/10"} &&
+                                message.evidence.at("field") == "PalletID");
+    }
+    CHECK(reported);
 }
 
 TEST_CASE("UT-30-13: two items of one product keep their own pallet assignments in either processing order") {
