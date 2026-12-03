@@ -16,6 +16,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using namespace std;
@@ -280,10 +281,20 @@ TEST_CASE("UT-62-04 UT-62-05: with a mapping, one mixed same-site truck per lane
     CHECK(canShareTruck({"G2", "B2", "SITE-1"}, {{"G1", "B1", "SITE-1"}, {"G2", "B2", "SITE-1"}}, mapped, 1, true) == MixVerdict::Allowed);
 }
 
-TEST_CASE("UT-62-06: the 50% building rounding is M5's") {
+TEST_CASE("UT-62-06: the 50% building rounding is M5's, with literal targets") {
+    // Worked by hand from M5's rule: a building rounds up when its fraction is at least the
+    // percentage; over the reservation the least urgent yields, under it the most urgent gains.
     const vector<ob::m5::BuildingEstimate> estimates = {{"B1", 1.5L, 0}, {"B2", 1.4L, 1}};
-    CHECK(buildingSlotTargets(estimates, 3, 50.0) == ob::m5::buildingTruckTargets(estimates, 3, 50.0));
-    CHECK(buildingSlotTargets(estimates, 2, 50.0) == ob::m5::buildingTruckTargets(estimates, 2, 50.0));
+    using Targets = map<ob::m5::GroupId, size_t>;
+    CHECK(buildingSlotTargets(estimates, 3, 50) == Targets{{"B1", 2}, {"B2", 1}});
+    CHECK(buildingSlotTargets(estimates, 2, 50) == Targets{{"B1", 2}, {"B2", 0}});
+    CHECK(buildingSlotTargets(estimates, 4, 50) == Targets{{"B1", 3}, {"B2", 1}});
+    // M5's own case at 75 (testM5TieRule "Tom item 5"): 17.7 -> 17 and 3.3 -> 3, then the spare
+    // reservation goes to the more urgent second building.
+    CHECK(buildingSlotTargets({{"first", 17.7L, 1}, {"second", 3.3L, 0}}, 21, 75) == Targets{{"first", 17}, {"second", 4}});
+    static_assert(is_same<decltype(&buildingSlotTargets),
+                               Targets (*)(const vector<ob::m5::BuildingEstimate>&, size_t, int)>::value,
+                  "the percentage is a whole number, not a floating-point value");
 }
 
 TEST_CASE("UT-63-01: the comparator ranks as at the frozen reference" * doctest::skip() *

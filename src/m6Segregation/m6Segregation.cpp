@@ -22,7 +22,7 @@ MixVerdict canShareTruck(const SegregationGroup& added, const vector<Segregation
     return MixVerdict::Allowed;
 }
 
-map<ob::m5::GroupId, size_t> buildingSlotTargets(const vector<ob::m5::BuildingEstimate>& estimates, size_t reserved, double percent) {
+map<ob::m5::GroupId, size_t> buildingSlotTargets(const vector<ob::m5::BuildingEstimate>& estimates, size_t reserved, int percent) {
     return ob::m5::buildingTruckTargets(estimates, reserved, percent);
 }
 

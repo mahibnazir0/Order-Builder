@@ -37,8 +37,9 @@ enum class MixVerdict { Allowed, SeparateBuildings, DoNotMix, SameSiteNeedsMappi
 MixVerdict canShareTruck(const SegregationGroup& added, const std::vector<SegregationGroup>& onTruck, const SegregationRules& rules,
                          std::size_t mixedTrucksSoFar, bool truckAlreadyMixed);
 
-// M5's 50% building rounding, unchanged.
+// M5's building rounding, unchanged (the accepted rule rounds at 50). `percent` is a whole
+// percentage, so no floating-point value is passed in from M6.
 std::map<ob::m5::GroupId, std::size_t> buildingSlotTargets(const std::vector<ob::m5::BuildingEstimate>& estimates, std::size_t reserved,
-                                                           double percent);
+                                                           int percent);
 
 }  // namespace ob::m6
