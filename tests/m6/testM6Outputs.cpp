@@ -48,11 +48,13 @@ struct Outputs {
     string semanticText() const { return *canonicalJson(semanticOutput(RunOutputs{run, config, board, ledger, parameter})).value; }
 };
 
+// `calendar`, when given, is the explicit-calendar authorization the board shows instead of the
+// booked lane-dates.
 Outputs outputsFor(RunInputs inputs, RunConfig config = m6Fixtures::config7D(),
-                   const optional<DefaultParameterInput>& parameter = nullopt) {
+                   const optional<DefaultParameterInput>& parameter = nullopt, const optional<AuthorizationResult>& calendar = nullopt) {
     Parsed<RunResult> run = runPlan(inputs, config);
     REQUIRE(run.ok());
-    AuthorizationResult authorization = authorizationFor(inputs);
+    AuthorizationResult authorization = calendar ? *calendar : authorizationFor(inputs);
     const SevenDayView view = sevenDayView(m6Fixtures::runDate7D, authorization.authorized, [&] {
         vector<Slot> slots;
         for (const PlannedSlot& slot : inputs.slots) slots.push_back(slot.slot);
@@ -78,6 +80,38 @@ LedgerReportRow ledgerRow(const LedgerReport& report, const string& source) {
     }
     FAIL("no ledger row");
     return report.rows.front();
+}
+
+// A candidate's whole content except its ID, which carries the snapshot fingerprint.
+string contentText(const CandidateContent& content) {
+    string text = content.laneId + ' ' + isoText(content.departureDate) + ' ' + content.slot.slotId + ' ' + to_string(content.slot.slotPosition);
+    for (const HandlingUnitRecord& unit : content.handlingUnits) {
+        text += " [" + unit.huId + ' ' + to_string(static_cast<int>(unit.cargoForm)) + ' ' + to_string(unit.gross.count()) + ' ' +
+                to_string(unit.tare.count()) + ' ' + to_string(unit.deckCount) + ' ' + unit.palletId;
+        for (const Constituent& part : unit.constituents) {
+            text += ' ' + part.sourceRowId + '/' + part.nativeUom + '/' + part.quantity.canonicalText() + '/' + isoText(part.originalDue) + '/' +
+                    to_string(static_cast<int>(part.serviceClass)) + '/' + to_string(static_cast<int>(part.reason));
+        }
+        text += ']';
+    }
+    return text;
+}
+
+// Every ledger row's holds (departure and quantity), unheld quantity and reason, without candidate IDs.
+string holdsText(const LedgerReport& report) {
+    string text;
+    for (const LedgerReportRow& row : report.rows) {
+        text += row.sourceRowId + ':';
+        for (const LedgerReportHold& hold : row.holds) text += ' ' + isoText(hold.departure) + '=' + hold.quantity.canonicalText();
+        text += " unheld " + row.unheld.canonicalText() + ' ' + row.reason + '\n';
+    }
+    return text;
+}
+
+size_t occurrences(const string& text, const string& part) {
+    size_t count = 0;
+    for (size_t at = text.find(part); at != string::npos; at = text.find(part, at + 1)) ++count;
+    return count;
 }
 
 BuildIdentity cleanBuild() { return BuildIdentity{string(40, 'c'), true, "macOS", "AppleClang", "build-1"}; }
@@ -246,13 +280,21 @@ TEST_CASE("UT-92-03: changing an unused source changes the fingerprint and hash,
     CHECK(base.hash() != other.hash());
     REQUIRE(base.run.laneDates.size() == other.run.laneDates.size());
     for (size_t index = 0; index < base.run.laneDates.size(); ++index) {
-        const auto unitsOf = [](const RunResult& run, const CandidateKey& key) {
-            vector<string> sources;
-            for (const HandlingUnitRecord& unit : run.store.find(key)->content().handlingUnits) sources.push_back(unit.constituents.front().sourceRowId);
-            return sources;
-        };
-        CHECK(unitsOf(base.run, base.run.laneDates[index].candidates[0]) == unitsOf(other.run, other.run.laneDates[index].candidates[0]));
+        const LaneDateOutcome& before = base.run.laneDates[index];
+        const LaneDateOutcome& after = other.run.laneDates[index];
+        CHECK(before.laneDate == after.laneDate);
+        REQUIRE(before.candidates.size() == after.candidates.size());
+        for (size_t candidate = 0; candidate < before.candidates.size(); ++candidate) {
+            CHECK(contentText(base.run.store.find(before.candidates[candidate])->content()) ==
+                  contentText(other.run.store.find(after.candidates[candidate])->content()));
+        }
     }
+    // The holds are the same too; only G-004's opening and unheld quantity move by the 1 CS.
+    LedgerReport otherLedger = other.ledger;
+    for (LedgerReportRow& row : otherLedger.rows) {
+        if (row.sourceRowId == "G-004") row.unheld = cases("50");
+    }
+    CHECK(holdsText(base.ledger) == holdsText(otherLedger));
     RunResult current = std::move(*runPlan(changed, changedConfig).value);
     M7Interface m7(current.store, current.ledger);
     const CandidateKey staleKey = base.run.laneDates.front().candidates.front();
@@ -290,38 +332,107 @@ TEST_CASE("UT-92-07: the UFX-7D semantic hash is the same on every compiler") {
     CHECK(outputsFor(m6Fixtures::holiday7D()).hash() == "71e8816bc26279a8da7e50ab89b8eb5d79e5174f136e40a2af78ea60184df1be");
 }
 
-TEST_CASE("UT-92-08: board, ledger and JSON agree for the holiday run and the explicit-calendar run") {
+TEST_CASE("UT-92-08: board, ledger and JSON agree for the holiday run and a separate explicit-calendar run") {
+    // UFX-7D-CAL (synthetic): requested includes L3 D+2, which the CTL input excludes; the CTL input
+    // includes L1 D+4, which is not requested. Its run takes only slots on the lane-dates it authorizes.
+    CalendarInputs calendar;
+    calendar.requested = {{"L1", {friday, plusDays(3)}}, {"L2", {plusDays(1)}}, {"L3", {plusDays(2)}}};
+    calendar.ctlEligible = {{"L1", {friday, plusDays(3), plusDays(4)}}, {"L2", {plusDays(1)}}, {"L3", {}}};
+    const AuthorizationResult explicitAuthorization = *authorize(calendar).value;
+    CHECK(explicitAuthorization.authorized.count({"L3", plusDays(2)}) == 1);
+    CHECK(explicitAuthorization.authorized.count({"L1", plusDays(4)}) == 0);
+    RunInputs explicitInputs = m6Fixtures::holiday7D();
+    explicitInputs.slots.erase(remove_if(explicitInputs.slots.begin(), explicitInputs.slots.end(),
+                                         [&](const PlannedSlot& slot) {
+                                             return explicitAuthorization.authorized.count({slot.slot.laneId, slot.slot.date}) == 0;
+                                         }),
+                               explicitInputs.slots.end());
+
     for (const bool explicitCalendar : {false, true}) {
-        const Outputs outputs = outputsFor(m6Fixtures::holiday7D());
-        AuthorizationResult authorization = outputs.authorization;
-        if (explicitCalendar) {
-            CalendarInputs calendar;
-            calendar.requested = {{"L1", {friday, plusDays(3)}}, {"L2", {plusDays(1)}}, {"L3", {plusDays(2)}}};
-            calendar.ctlEligible = {{"L1", {friday, plusDays(3), plusDays(4)}}, {"L2", {plusDays(1)}}, {"L3", {}}};
-            authorization = *authorize(calendar).value;
-        }
         CAPTURE(explicitCalendar);
-        long long opening = 0;
-        long long held = 0;
-        long long unheld = 0;
+        const Outputs outputs = explicitCalendar ? outputsFor(explicitInputs, m6Fixtures::config7D(), nullopt, explicitAuthorization)
+                                                 : outputsFor(m6Fixtures::holiday7D());
+        ExactQty opening = cases("0");
+        ExactQty held = cases("0");
+        ExactQty published = cases("0");
+        ExactQty unheld = cases("0");
         for (const LedgerReportRow& row : outputs.ledger.rows) {
-            opening += row.opening.digits();
-            held += [&] {
-                long long sum = 0;
-                for (const LedgerReportHold& hold : row.holds) sum += hold.quantity.digits();
-                return sum;
-            }();
-            unheld += row.unheld.digits();
+            opening = *opening.plus(row.opening);
+            for (const LedgerReportHold& hold : row.holds) held = *held.plus(hold.quantity);
+            published = *published.plus(row.published);
+            unheld = *unheld.plus(row.unheld);
         }
-        CHECK(opening == 270);
-        CHECK(held == 190);
-        CHECK(unheld == 80);
+        CHECK(opening == cases("270"));
+        CHECK(held == cases("190"));
+        CHECK(published == cases("0"));
+        CHECK(unheld == cases("80"));
+        CHECK(outputs.ledger.allBalance);
         CHECK(outputs.board.header.heldUnitLoadHundredths == 1900);
         CHECK(outputs.board.header.notHeldUnitLoadHundredths == 800);
-        CHECK(outputs.semanticText().find("\"DoesNotFit\"") == string::npos);
-        CHECK(authorization.authorized.count({"L3", plusDays(2)}) == 1);
-        CHECK(authorization.authorized.count({"L1", plusDays(4)}) == 0);
+        CHECK(ledgerRow(outputs.ledger, "C-003").unheld == cases("0"));
+        CHECK(rowOf(outputs.board, "L3", 2).status == "AUTHORIZED");
+        CHECK(rowOf(outputs.board, "L1", 4).slots == 0);
+        CHECK(rowOf(outputs.board, "L1", 4).status == (explicitCalendar ? "NOT_REQUESTED" : "NOT_AUTHORIZED"));
+
+        // Every hold in the ledger report is in the JSON, and equals what its candidate carries.
+        const string json = outputs.semanticText();
+        for (const LedgerReportRow& row : outputs.ledger.rows) {
+            CAPTURE(row.sourceRowId);
+            for (const LedgerReportHold& hold : row.holds) {
+                CHECK(json.find(R"({"candidate_id":")" + hold.candidateId + R"(","departure_date":")" + isoText(hold.departure) +
+                                R"(","qty_native":")" + hold.quantity.canonicalText() + R"("})") != string::npos);
+                ExactQty carried = cases("0");
+                for (const LaneDateOutcome& outcome : outputs.run.laneDates) {
+                    for (const CandidateKey& key : outcome.candidates) {
+                        if (key.candidateId != hold.candidateId) continue;
+                        for (const HandlingUnitRecord& unit : outputs.run.store.find(key)->content().handlingUnits) {
+                            for (const Constituent& part : unit.constituents) {
+                                if (part.sourceRowId == row.sourceRowId) carried = *carried.plus(part.quantity);
+                            }
+                        }
+                    }
+                }
+                CHECK(carried == hold.quantity);
+            }
+            if (!row.reason.empty()) CHECK(json.find(R"("reason":")" + row.reason + R"(")") != string::npos);
+        }
+        // T3 stays pending for every candidate, on the board and in the JSON.
+        size_t candidates = 0;
+        for (const LaneDateOutcome& outcome : outputs.run.laneDates) {
+            candidates += outcome.candidates.size();
+            if (!outcome.candidates.empty()) {
+                CHECK(rowOf(outputs.board, outcome.laneDate.first, static_cast<int>(daysBetween(friday, outcome.laneDate.second))).t3 == "PENDING");
+            }
+        }
+        CHECK(candidates == 4);
+        CHECK(occurrences(json, R"("stale":false,"t3":"PENDING")") == candidates);
+        CHECK(json.find("\"DoesNotFit\"") == string::npos);
     }
+}
+
+TEST_CASE("UT-92-08: a geometry result with no completed full-model proof is not DoesNotFit in any format") {
+    // Synthetic UFX-PIN lane-date: four 48 x 40 in units; three fit as rows, the fourth needs the
+    // pinwheel, which is switched off, so the full set stays Undecided.
+    PlannedSlot slot = m6Fixtures::slot7D("LP", 0);
+    slot.profile = TrailerProfile{"UFX-PIN", m6Fixtures::pinSide, m6Fixtures::pinSide, Hundredths(11000), Hundredths(10000000), nullopt, {}};
+    slot.capabilityFingerprint = capabilityFingerprint(slot.profile);
+    const PlanSource source{"P-001", "LP", "CS", cases("40"), friday, friday, m6Fixtures::model7D(), {"G-LP", "B1", "SITE-1"}, true, {}};
+    RunConfig config = m6Fixtures::config7D();
+    config.floor.stagesEnabled = {true, true, false, true};
+    config.floor.budget.searchNodes = 10;
+    const Outputs outputs = outputsFor(RunInputs{{source}, {slot}, "UNMAPPED"}, config);
+    REQUIRE(outputs.run.laneDates.size() == 1);
+    REQUIRE(outputs.run.laneDates[0].candidates.size() == 1);
+    CHECK(outputs.run.laneDates[0].fullness[0] == FullnessLabel::FitCheckIncomplete);
+    CHECK(outputs.run.store.find(outputs.run.laneDates[0].candidates[0])->content().handlingUnits.size() == 3);
+    CHECK(ledgerRow(outputs.ledger, "P-001").unheld == cases("10"));
+    const BoardRow row = rowOf(outputs.board, "LP", 0);
+    CHECK(row.result == "not full - fit check incomplete");
+    CHECK(row.t3 == "PENDING");
+    const string json = outputs.semanticText();
+    CHECK(json.find("\"DoesNotFit\"") == string::npos);
+    CHECK(json.find(R"("code":"W_GEOMETRY_UNDECIDED")") != string::npos);
+    CHECK(occurrences(json, R"("stale":false,"t3":"PENDING")") == 1);
 }
 
 TEST_CASE("UT-92-09: the same injected conflict and the same logical input give the same IDs and hash at any worker count") {

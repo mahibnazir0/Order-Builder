@@ -7,8 +7,10 @@
 #include "m6Conversion.hpp"
 #include "m6HandlingUnits.hpp"
 #include "m6Ctl.hpp"
+#include "m6Fixtures.hpp"
 #include "m6Joins.hpp"
 #include "m6LegacyRun.hpp"
+#include "m6RunOrchestrator.hpp"
 #include "m6Slots.hpp"
 #include "m6Snapshot.hpp"
 #include "m6T3Projection.hpp"
@@ -304,6 +306,30 @@ TEST_CASE("UT-12-04: a booking on a lane with no demand reserves its slot and no
     CHECK(slots.slots.size() == 3);
     const ob::ReservationCoverage coverage = ob::matchDemand(*slots.m5Book, snapshot.demand.str);
     CHECK(coverage.reservationsWithoutDemand.size() == 1);
+
+    // Nothing invented at the run seam: every slot is offered, the demand lane plans its one source,
+    // and the booked-only lane gets no candidate and no hold.
+    const string demandLane = laneIdOf("2027", "2528", "TL");
+    const string bookedOnlyLane = laneIdOf("3000", "2528", "TL");
+    RunInputs inputs{{PlanSource{"R1/10", demandLane, "CS", qty("250"), friday, friday, m6Fixtures::model7D(), {"G1", "B1", "SITE-1"}, false, {}}},
+                     {},
+                     "UNMAPPED"};
+    for (const Slot& slot : slots.slots) {
+        inputs.slots.push_back(PlannedSlot{slot, m6Fixtures::profile7D(), capabilityFingerprint(m6Fixtures::profile7D())});
+    }
+    const RunResult run = std::move(*runPlan(inputs, m6Fixtures::config7D()).value);
+    size_t bookedOnlyLaneDates = 0;
+    for (const LaneDateOutcome& outcome : run.laneDates) {
+        CAPTURE(outcome.laneDate.first);
+        if (outcome.laneDate.first == bookedOnlyLane) {
+            ++bookedOnlyLaneDates;
+            CHECK(outcome.candidates.empty());
+        } else {
+            CHECK(outcome.candidates.size() == 1);
+        }
+    }
+    CHECK(bookedOnlyLaneDates == 1);
+    for (const auto& entry : run.ledger.entries()) CHECK(entry.first.sourceRowId == "R1/10");
 }
 
 TEST_CASE("UT-12-05: demand on a lane with no booking gets no slot, and an authorized date reports it") {
