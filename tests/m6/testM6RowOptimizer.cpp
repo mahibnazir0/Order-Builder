@@ -5,7 +5,11 @@
 #include "m6RowOptimizer.hpp"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -158,6 +162,24 @@ TEST_CASE("UT-42-09: each unit is assigned once and each slot holds one unit") {
     const Parsed<LoadedRow> both = loadTemplate(optimized, 3, {{0, "U1", "P48x39", 1}, {1, "U2", "P48x39", 1}}, full);
     REQUIRE(both.ok());
     CHECK(both.value->unitIds == vector<string>{"U1", "U2"});
+}
+
+TEST_CASE("UT-42-14: no M6 test asserts the observed 10-row list as a required row count") {
+    // Scans the M6 test sources next to this file. The pattern is assembled so this guard does not
+    // match itself.
+    const filesystem::path folder = filesystem::path(__FILE__).parent_path();
+    REQUIRE(filesystem::exists(folder / "testM6RowEnumerator.cpp"));
+    const regex tenRows(string("rows") + R"(\.size\(\)\s*==\s*10u?\b)");
+    size_t scanned = 0;
+    for (const filesystem::directory_entry& entry : filesystem::directory_iterator(folder)) {
+        if (entry.path().extension() != ".cpp") continue;
+        ++scanned;
+        ifstream file(entry.path());
+        const string text((istreambuf_iterator<char>(file)), istreambuf_iterator<char>());
+        CAPTURE(entry.path().filename().string());
+        CHECK_FALSE(regex_search(text, tenRows));
+    }
+    CHECK(scanned >= 20);
 }
 
 TEST_CASE("UT-42-10: a unit whose footprint or orientation differs from the slot is refused") {

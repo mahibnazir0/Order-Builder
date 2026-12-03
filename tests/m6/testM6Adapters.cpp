@@ -343,6 +343,16 @@ TEST_CASE("UT-12-05: demand on a lane with no booking gets no slot, and an autho
     CHECK(authorized.messages.front().sourceRows == vector<string>{"R1/10"});
 }
 
+TEST_CASE("UT-12-06: a product master with only the column list cannot make the join report success") {
+    // Synthetic: the header row alone, as a column list copied from the preview would give.
+    Day day;
+    day.productRows = {};
+    const LegacyJoin join = joinLegacy(freeze("columnsOnly", day), {});
+    CHECK(join.rows.empty());
+    CHECK(join.quarantined == vector<size_t>{0});
+    CHECK_FALSE(join.exceptions.empty());
+}
+
 TEST_CASE("UT-12-07: real feed joins" * doctest::skip() * doctest::description("SKIP: blocked by A1, A2 - feed semantics not verified")) {
     FAIL("blocked by A1, A2 - feed semantics not verified");
 }
@@ -827,7 +837,7 @@ TEST_CASE("UT-13-03: a changed default parameter changes the snapshot fingerprin
     LegacyConfig tld;
     tld.defaultParameter = DefaultParameterInput{"PALLET_DEFAULT", "TLD", "synthetic", nullopt};
     LegacyConfig gma = tld;
-    gma.defaultParameter->value = "GMA";
+    gma.defaultParameter = DefaultParameterInput{"PALLET_DEFAULT", "GMA", "synthetic", nullopt};
     const LegacySnapshot first = freeze("paramTld", Day{}, tld);
     const LegacySnapshot second = freeze("paramGma", Day{}, gma);
     CHECK(first.fingerprint != second.fingerprint);

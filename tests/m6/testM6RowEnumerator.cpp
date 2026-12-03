@@ -177,7 +177,8 @@ TEST_CASE("UT-41-22: completion at a budget equal to the row count" * doctest::s
     FAIL("blocked by engineering - budget completion semantics not agreed");
 }
 
-TEST_CASE("m6RowEnumerator: the proposed UT-41-22 rule - one row of lookahead decides completion at the exact budget") {
+TEST_CASE("UT-41-22 PROPOSED rule: one row of lookahead decides completion at the exact budget" * doctest::skip() *
+          doctest::description("SKIP: blocked by engineering - budget completion semantics not agreed; kept to run once the rule is agreed")) {
     const RowList exact = enumerate(m6Fixtures::paperItems(), m6Fixtures::paperUsableWidth, {}, 12);
     CHECK(exact.rows.size() == 12);
     CHECK(exact.complete);

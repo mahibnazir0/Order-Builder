@@ -260,6 +260,11 @@ TEST_CASE("UT-61-11: in legacy mode availability on the departure date counts, a
     CHECK(fillerVerdict({"L1", plusDays(2), plusDays(3), true, true}, "L1", plusDays(1), 10) == FillerVerdict::NotYetAvailable);
 }
 
+TEST_CASE("UT-61-11 (feed): available exactly at the cut-off in feed mode" * doctest::skip() *
+          doctest::description("SKIP: blocked by A1 - feed cut-off rule not approved")) {
+    FAIL("blocked by A1 - feed cut-off rule not approved");
+}
+
 TEST_CASE("UT-61-12: a per-lane pull-forward window" * doctest::skip() * doctest::description("SKIP: blocked by A2 - per-lane limit not approved")) {
     FAIL("blocked by A2 - per-lane limit not approved");
 }

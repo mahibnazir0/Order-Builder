@@ -6,6 +6,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 using namespace std;
@@ -82,6 +83,17 @@ TEST_CASE("UT-03-01: the internal codes are marked internal and nothing else is"
         CAPTURE(spec.name);
         CHECK(spec.internal == (spec.name[0] == 'X'));
     }
+}
+
+TEST_CASE("UT-03-02: a code outside the registry cannot be written: MessageCode is a closed, scoped enum") {
+    // Compile-time: no integer, string or other value converts into a code, so only a registered
+    // enumerator can reach a Message.
+    static_assert(is_enum<MessageCode>::value, "MessageCode is an enumeration");
+    static_assert(!is_convertible<int, MessageCode>::value, "an integer is not a code");
+    static_assert(!is_convertible<MessageCode, int>::value, "the enum is scoped");
+    static_assert(!is_constructible<MessageCode, string>::value, "a name is not a code");
+    static_assert(!is_convertible<const char*, MessageCode>::value, "a name is not a code");
+    CHECK(string(codeSpec(MessageCode::E_INPUT_SCHEMA).name) == "E_INPUT_SCHEMA");
 }
 
 TEST_CASE("UT-03-03: a message missing a field its code requires is refused") {
