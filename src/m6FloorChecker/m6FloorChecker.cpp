@@ -285,8 +285,8 @@ private:
     bool tryPinwheel(const FootprintClass& itemClass, int64_t shortSide, int64_t longSide) {
         if (itemClass.units.size() != 4) return false;
         if (overBudget(config_.budget.templates)) return false;
-        const int64_t side = longSide + shortSide;
-        if (side > floorLength_.count() || side > floorWidth_.count()) return false;
+        const auto side = checkedAdd(longSide, shortSide);
+        if (!side || *side > floorLength_.count() || *side > floorWidth_.count()) return false;
         const array<array<int64_t, 3>, 4> layout = {{{0, 0, longSide},
                                                     {longSide, 0, shortSide},
                                                     {shortSide, longSide, longSide},
@@ -305,7 +305,7 @@ private:
     bool tryInterlock(const FootprintClass& itemClass, int64_t shortSide, int64_t longSide) {
         const int64_t length = floorLength_.count();
         const int64_t width = floorWidth_.count();
-        if (shortSide + longSide > width) return false;
+        if (shortSide > width - longSide) return false;
         const size_t wanted = itemClass.units.size();
         for (int64_t thinA = 0; thinA * shortSide <= length; ++thinA) {
             if (overBudget(config_.budget.templates)) return false;

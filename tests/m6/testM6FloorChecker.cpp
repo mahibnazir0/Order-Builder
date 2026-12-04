@@ -1,5 +1,6 @@
 // MOD-43 m6FloorChecker: the four stages, honest verdicts and budgets.
 #include "doctest.h"
+#include <limits>
 #include "m6FloorChecker.hpp"
 #include "m6Fixtures.hpp"
 #include "m6Oracles.hpp"
@@ -422,6 +423,27 @@ TEST_CASE("m6FloorChecker: invalid requests are refused") {
     FloorConfig config;
     config.budget.templates = -1;
     CHECK_FALSE(checkFloor(m6Fixtures::pinUnits(), hundredInches, hundredInches, config).ok());
+}
+
+TEST_CASE("UT-43-22 PROPOSED: a pinwheel side equal to the floor fits and an overflowing side is skipped") {
+    const int64_t half = int64_t{1} << 62;
+    const Hundredths floor(numeric_limits<int64_t>::max());
+    FloorConfig settings;
+    settings.stagesEnabled = {false, false, true, false};
+    settings.budget.templates = 2;
+    const auto exactItems = m6Fixtures::identicalUnits("wide", 4, half, half - 1);
+    const auto fits = checkFloor(exactItems, floor, floor, settings);
+    REQUIRE(fits.ok());
+    CHECK(fits.value->verdict == FloorVerdict::Fits);
+    CHECK(fits.value->witness.size() == 4);
+    CHECK_FALSE(fits.value->internalError);
+
+    const auto hugeItems = m6Fixtures::identicalUnits("wide", 4, half + 1, half);
+    const auto unproven = checkFloor(hugeItems, floor, floor, settings);
+    REQUIRE(unproven.ok());
+    CHECK(unproven.value->verdict == FloorVerdict::Undecided);
+    CHECK(unproven.value->witness.empty());
+    CHECK_FALSE(unproven.value->internalError);
 }
 
 }  // TEST_SUITE
