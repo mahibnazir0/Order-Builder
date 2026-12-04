@@ -1198,4 +1198,25 @@ TEST_CASE("UT-63-23 PROPOSED: positive sub-hundredth unit-load demand still cons
     CHECK(run.ledger.checkInvariant().holds);
 }
 
+TEST_CASE("UT-64-14 PROPOSED: reversing unapproved eligible lanes preserves the quarantine diagnostic") {
+    RunInputs input = m6Fixtures::ordinary7D();
+    input.sources.erase(input.sources.begin() + 1, input.sources.end());
+    input.slots.clear();
+    auto& source = input.sources.front();
+    source.laneId.clear();
+    source.otherEligibleLanes = {"L2", "L1"};
+    const RunResult first = runOf(input);
+    REQUIRE(first.messages.size() == 1);
+    REQUIRE(first.messages.front().code == MessageCode::E_CROSS_LANE_SOURCE_UNAPPROVED);
+    const string fingerprint = runInputsFingerprint(input);
+    reverse(source.otherEligibleLanes.begin(), source.otherEligibleLanes.end());
+    const RunResult replay = runOf(input);
+    REQUIRE(replay.messages.size() == 1);
+    CHECK(runInputsFingerprint(input) == fingerprint);
+    CHECK_FALSE(messageLess(first.messages.front(), replay.messages.front()));
+    CHECK_FALSE(messageLess(replay.messages.front(), first.messages.front()));
+    CHECK(first.ledger.entry({source.sourceRowId, source.nativeUom})->unheld == source.opening);
+    CHECK(replay.ledger.entry({source.sourceRowId, source.nativeUom})->unheld == source.opening);
+}
+
 }  // TEST_SUITE

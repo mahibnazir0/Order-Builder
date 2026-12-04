@@ -37,7 +37,9 @@ public:
             if (units.ok()) sourceUnits_[{source.sourceRowId, source.nativeUom}] = units.value->units;
             if (!source.otherEligibleLanes.empty()) {
                 result_.messages.push_back(Message{MessageCode::E_CROSS_LANE_SOURCE_UNAPPROVED,
-                                                   source.laneId.empty() ? source.otherEligibleLanes.front() : source.laneId, nullopt,
+                                                   source.laneId.empty() ? *min_element(source.otherEligibleLanes.begin(), source.otherEligibleLanes.end())
+                                                                         : source.laneId,
+                                                   nullopt,
                                                    {source.sourceRowId}, {{"eligible_lanes", to_string(source.otherEligibleLanes.size() + 1)}}});
             }
         }
