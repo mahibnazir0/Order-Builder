@@ -79,7 +79,8 @@ struct PlanChoiceKey {
     std::int64_t loadedTrucks = 0;
     std::int64_t shippedWeightHundredths = 0;  // 0.01 lb
     std::int64_t shippedCube = 0;              // sum of length x width x height, each in 0.01 in
-    bool amountsInRange = true;                // false when a weight or cube sum would overflow int64
+    bool weightInRange = true;
+    bool cubeInRange = true;
     std::vector<std::pair<std::string, std::string>> records;  // (source row, unit ID), sorted
     std::vector<std::vector<std::string>> membership;          // each truck's sorted unit IDs, sorted
 };

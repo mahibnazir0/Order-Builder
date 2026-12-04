@@ -165,19 +165,19 @@ PlanChoiceKey planKey(const LaneDateRequest& request, const LaneDatePlan& plan) 
     PlanChoiceKey key;
     key.shippedByClass = {0, 0};
     key.loadedTrucks = static_cast<int64_t>(plan.trucks.size());
-    const auto addTo = [&key](int64_t& total, optional<int64_t> amount) {
+    const auto addTo = [](int64_t& total, bool& inRange, optional<int64_t> amount) {
         const optional<int64_t> sum = amount ? checkedAdd(total, *amount) : nullopt;
         if (sum) total = *sum;
-        key.amountsInRange = key.amountsInRange && sum.has_value();
+        inRange = inRange && sum.has_value();
     };
     for (const PlannedTruck& truck : plan.trucks) {
         vector<string> members;
         for (const size_t index : truck.unitIndices) {
             const PlanUnit& unit = request.units[index];
             key.shippedByClass[isRequired(unit) ? 0 : 1] += unit.unitLoadHundredths * 10;
-            addTo(key.shippedWeightHundredths, unit.unit.gross.count());
+            addTo(key.shippedWeightHundredths, key.weightInRange, unit.unit.gross.count());
             const optional<int64_t> area = checkedMultiply(unit.unit.footprintLength.count(), unit.unit.footprintWidth.count());
-            addTo(key.shippedCube, area ? checkedMultiply(*area, unit.unit.height.count()) : nullopt);
+            addTo(key.shippedCube, key.cubeInRange, area ? checkedMultiply(*area, unit.unit.height.count()) : nullopt);
             for (const Constituent& part : unit.unit.constituents) key.records.emplace_back(part.sourceRowId, unit.unit.huId);
             members.push_back(unit.unit.huId);
         }
@@ -209,8 +209,9 @@ bool betterPlan(const LaneDateRequest& request, const LaneDatePlan& left, const 
     const PlanChoiceKey a = planKey(request, left);
     const PlanChoiceKey b = planKey(request, right);
     if (a.shippedByClass != b.shippedByClass) return a.shippedByClass > b.shippedByClass;
-    if (a.amountsInRange && b.amountsInRange) {
-        const bool byWeight = request.binding == BindingMeasure::Weight;
+    const bool byWeight = request.binding == BindingMeasure::Weight;
+    const bool inRange = byWeight ? a.weightInRange && b.weightInRange : a.cubeInRange && b.cubeInRange;
+    if (inRange) {
         const int64_t amountA = a.loadedTrucks == 0 ? 0 : (byWeight ? a.shippedWeightHundredths : a.shippedCube);
         const int64_t amountB = b.loadedTrucks == 0 ? 0 : (byWeight ? b.shippedWeightHundredths : b.shippedCube);
         // fill A > fill B  <=>  amountA x trucksB > amountB x trucksA; a plan with no truck has fill 0.

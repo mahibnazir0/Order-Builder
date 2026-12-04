@@ -1008,4 +1008,17 @@ TEST_CASE("UT-92-03: candidate evidence uses the same effective capability as it
     CHECK(run.store.find(keys.front())->content().slot.capabilityFingerprint == expected);
 }
 
+TEST_CASE("UT-63-22 PROPOSED: an unused overflowing cube cannot override a weight-bound comparison") {
+    auto lighter = unitOf("A", ServiceClass::MustGo, 10, "G", "B", 100000000, 100000000);
+    auto heavier = unitOf("Z", ServiceClass::MustGo, 20, "G", "B", 100000000, 100000000);
+    LaneDateRequest request = requestOf({lighter, heavier});
+    request.binding = BindingMeasure::Weight;
+    LaneDatePlan a;
+    LaneDatePlan z;
+    a.trucks.push_back(PlannedTruck{request.slots[0], {0}, lighter.unit.gross, 100, {}, FullnessLabel::Full});
+    z.trucks.push_back(PlannedTruck{request.slots[0], {1}, heavier.unit.gross, 100, {}, FullnessLabel::Full});
+    CHECK(betterPlan(request, z, a));
+    CHECK_FALSE(betterPlan(request, a, z));
+}
+
 }  // TEST_SUITE
