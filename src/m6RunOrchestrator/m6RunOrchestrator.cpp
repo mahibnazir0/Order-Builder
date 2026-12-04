@@ -220,7 +220,7 @@ private:
                                      laneDate.second,
                                      {inputs_.requestedSource, "AUTHORIZED", DateStatus::Authorized},
                                      {truck.slot.slot.slotId, truck.slot.slot.position, truck.slot.slot.equipment, nullopt,
-                                      truck.slot.capabilityFingerprint},
+                                      capabilityFingerprint(truck.slot.profile)},
                                      config_.binding,
                                      {},
                                      {true, truck.floor.verdict, true, true},

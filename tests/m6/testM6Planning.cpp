@@ -994,4 +994,18 @@ TEST_CASE("UT-64-11 PROPOSED: separator-bearing source keys keep their own cargo
     CHECK(summaryOf(runOf(reversed)) == summaryOf(run));
 }
 
+TEST_CASE("UT-92-03: candidate evidence uses the same effective capability as its run fingerprint") {
+    RunInputs input = m6Fixtures::ordinary7D();
+    const string snapshot = runInputsFingerprint(input);
+    const string expected = capabilityFingerprint(input.slots.front().profile);
+    input.slots.front().capabilityFingerprint = "stale-caller-value";
+    REQUIRE(runInputsFingerprint(input) == snapshot);
+    RunConfig config = m6Fixtures::config7D();
+    config.snapshotFingerprint = snapshot;
+    const RunResult run = runOf(input, config);
+    const vector<CandidateKey> keys = run.store.liveKeys();
+    REQUIRE(keys.size() == 1);
+    CHECK(run.store.find(keys.front())->content().slot.capabilityFingerprint == expected);
+}
+
 }  // TEST_SUITE
