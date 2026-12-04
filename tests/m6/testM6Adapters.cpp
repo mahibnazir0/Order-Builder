@@ -638,7 +638,7 @@ TEST_CASE("UT-30-09: a Cases_Unit_Load of 0, negative or blank is refused, never
     }
     CHECK_FALSE(deriveUnitLoads(qty("-5"), 100).ok());
     CHECK_FALSE(deriveUnitLoads(qty("0"), 100).ok());
-    CHECK_FALSE(deriveUnitLoads(qty("9223372036854775807"), 100).ok());
+    CHECK_FALSE(deriveUnitLoads(qty("9223372036854775807"), 1).ok());
 }
 
 TEST_CASE("UT-30-10: the stored quantity stays 250 CS; 2.5 unit loads is derived") {
@@ -972,6 +972,27 @@ TEST_CASE("UT-30-12: unknown explicit pallet code at the legacy entry" * doctest
     CHECK(count_if(run.value->messages.begin(), run.value->messages.end(), [](const Message& message) {
         return message.code == MessageCode::X_PALLET_ASSIGNMENT_UNKNOWN && message.sourceRows == vector<string>{"R1/10"};
     }) == 1);
+}
+
+TEST_CASE("UT-30-14 PROPOSED: representable unit loads survive overflowing conversion intermediates") {
+    const auto max = *ExactQty::parse("9223372036854775807").value;
+    const auto whole = deriveUnitLoads(max, max.digits());
+    REQUIRE(whole.ok());
+    CHECK(whole.value->wholeUnitLoads == 1);
+    CHECK(whole.value->remainder.isZero());
+    CHECK(whole.value->unitLoadHundredths == 100);
+    const auto half = deriveUnitLoads(max, max.digits() / 2 + 1);
+    REQUIRE(half.ok());
+    CHECK(half.value->wholeUnitLoads == 1);
+    CHECK(half.value->remainder == *ExactQty::parse("4611686018427387903").value);
+    CHECK(half.value->unitLoadHundredths == 200);
+    const auto tiny = deriveUnitLoads(*ExactQty::parse("0.000000000000000001").value, 100);
+    REQUIRE(tiny.ok());
+    CHECK(tiny.value->wholeUnitLoads == 0);
+    CHECK(tiny.value->unitLoadHundredths == 1);
+    const auto atLimit = deriveUnitLoads(max, 100);
+    REQUIRE(atLimit.ok());
+    CHECK(atLimit.value->unitLoadHundredths == max.digits());
 }
 
 }  // TEST_SUITE

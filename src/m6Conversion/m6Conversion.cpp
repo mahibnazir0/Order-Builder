@@ -30,15 +30,14 @@ Parsed<DerivedUnitLoads> deriveUnitLoads(const ExactQty& quantity, int64_t cases
     // quantity = digits / 10^scale, so quantity / c = digits / (c * 10^scale).
     const optional<int64_t> scale = powerOfTen(quantity.scale());
     const optional<int64_t> denominator = scale ? checkedMultiply(casesPerUnitLoad, *scale) : nullopt;
-    const optional<int64_t> hundredthsNumerator = checkedMultiply(quantity.digits(), 100);
-    if (!denominator || !hundredthsNumerator) return refuse("out of range");
-    const int64_t whole = quantity.digits() / *denominator;
+    const optional<int64_t> hundredths = ceilHundredthsOfRatio(quantity, casesPerUnitLoad);
+    if (!hundredths) return refuse("out of range");
+    const int64_t whole = denominator ? quantity.digits() / *denominator : 0;
     const optional<int64_t> wholeCases = checkedMultiply(whole, casesPerUnitLoad);
     const Parsed<ExactQty> wholeQuantity = wholeCases ? ExactQty::parse(to_string(*wholeCases)) : Parsed<ExactQty>{};
     const optional<ExactQty> remainder = wholeQuantity.ok() ? quantity.minus(*wholeQuantity.value) : nullopt;
     if (!remainder) return refuse("out of range");
-    const int64_t hundredths = *hundredthsNumerator / *denominator + (*hundredthsNumerator % *denominator != 0 ? 1 : 0);
-    return Parsed<DerivedUnitLoads>::success(DerivedUnitLoads{casesPerUnitLoad, whole, *remainder, hundredths});
+    return Parsed<DerivedUnitLoads>::success(DerivedUnitLoads{casesPerUnitLoad, whole, *remainder, *hundredths});
 }
 
 Parsed<ConvertedLine> convertLine(const LegacySnapshot& snapshot, size_t lineIndex, const vector<ob::ProductRecord>& variants,

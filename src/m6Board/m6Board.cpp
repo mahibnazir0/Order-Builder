@@ -27,15 +27,6 @@ const char* t3Text(T3Status status) {
     return "PENDING";
 }
 
-int64_t unitLoadHundredths(const ExactQty& quantity, int64_t casesPerUnitLoad) {
-    int64_t scale = 1;
-    for (int step = 0; step < quantity.scale(); ++step) scale *= 10;
-    const optional<int64_t> numerator = checkedMultiply(quantity.digits(), 100);
-    const optional<int64_t> denominator = checkedMultiply(scale, casesPerUnitLoad);
-    if (!numerator || !denominator || *denominator <= 0) return 0;
-    return *numerator / *denominator + (*numerator % *denominator != 0 ? 1 : 0);
-}
-
 }  // namespace
 
 const char* fullnessText(FullnessLabel label) {
@@ -63,7 +54,7 @@ Board buildBoard(const RunResult& run, const RunInputs& inputs, const Authorizat
     for (const PlanSource& source : inputs.sources) casesPerUnitLoad[source.sourceRowId] = source.model.casesPerUnitLoad;
     const auto unitLoadsOf = [&](const string& sourceRowId, const ExactQty& quantity) {
         const auto found = casesPerUnitLoad.find(sourceRowId);
-        return found == casesPerUnitLoad.end() ? int64_t{0} : unitLoadHundredths(quantity, found->second);
+        return found == casesPerUnitLoad.end() ? int64_t{0} : ceilHundredthsOfRatio(quantity, found->second).value_or(0);
     };
 
     Board board;

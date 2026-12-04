@@ -108,6 +108,10 @@ private:
     int scale_;
 };
 
+// The non-negative quantity divided by a positive divisor, in hundredths, rounded up.
+// Refuses an invalid operand or a result outside int64.
+std::optional<std::int64_t> ceilHundredthsOfRatio(const ExactQty& quantity, std::int64_t divisor);
+
 struct CalendarDate {
     int year;
     int month;

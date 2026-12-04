@@ -117,7 +117,7 @@ private:
                 }
                 const optional<int64_t> unitLoads = unit.cargoForm == CargoForm::NeedsMapping
                                                         ? optional<int64_t>(0)
-                                                        : unitLoadHundredthsOf(unit.constituents.front().quantity, source.model.casesPerUnitLoad);
+                                                        : ceilHundredthsOfRatio(unit.constituents.front().quantity, source.model.casesPerUnitLoad);
                 PlanUnit planUnit{unit, source.group, source.rotationAllowed, unitLoads.value_or(0)};
                 (serviceClass == ServiceClass::MustGo ? required : filler).push_back(std::move(planUnit));
             }
@@ -138,19 +138,6 @@ private:
         request.units = std::move(required);
         request.units.insert(request.units.end(), filler.begin(), filler.end());
         return request;
-    }
-
-    static optional<int64_t> unitLoadHundredthsOf(const ExactQty& quantity, int64_t casesPerUnitLoad) {
-        int64_t scale = 1;
-        for (int step = 0; step < quantity.scale(); ++step) {
-            const optional<int64_t> next = checkedMultiply(scale, 10);
-            if (!next) return nullopt;
-            scale = *next;
-        }
-        const optional<int64_t> numerator = checkedMultiply(quantity.digits(), 100);
-        const optional<int64_t> denominator = checkedMultiply(scale, casesPerUnitLoad);
-        if (!numerator || !denominator || *denominator <= 0) return nullopt;
-        return *numerator / *denominator + (*numerator % *denominator != 0 ? 1 : 0);
     }
 
     void runWave(CalendarDate date, const vector<string>& lanes) {

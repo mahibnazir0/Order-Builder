@@ -1179,4 +1179,23 @@ TEST_CASE("UT-62-08 PROPOSED: exact input for building rounding" * doctest::skip
     CHECK(result.at("A") == 18);
 }
 
+TEST_CASE("UT-63-23 PROPOSED: positive sub-hundredth unit-load demand still consumes the cap") {
+    RunInputs inputs = m6Fixtures::ordinary7D();
+    inputs.sources.erase(inputs.sources.begin() + 2, inputs.sources.end());
+    auto& a = inputs.sources[0];
+    auto& b = inputs.sources[1];
+    a.opening = b.opening = cases("0.000000000000000001");
+    a.model.casesPerUnitLoad = b.model.casesPerUnitLoad = 100;
+    a.available = b.available = friday;
+    a.due = b.due = friday;
+    inputs.slots.front().profile.unitLoadCapHundredths = 1;
+    const RunResult run = runOf(inputs);
+    REQUIRE(run.store.liveKeys().size() == 1);
+    const auto& record = run.store.find(run.store.liveKeys().front())->content();
+    REQUIRE(record.handlingUnits.size() == 1);
+    CHECK(run.ledger.entry({a.sourceRowId, a.nativeUom})->heldTotal == a.opening);
+    CHECK(run.ledger.entry({b.sourceRowId, b.nativeUom})->unheld == b.opening);
+    CHECK(run.ledger.checkInvariant().holds);
+}
+
 }  // TEST_SUITE

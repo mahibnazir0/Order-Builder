@@ -261,6 +261,38 @@ string ExactQty::canonicalText() const {
     return digits_ < 0 ? "-" + magnitude : magnitude;
 }
 
+optional<int64_t> ceilHundredthsOfRatio(const ExactQty& quantity, int64_t divisor) {
+    if (quantity.isNegative() || divisor <= 0) return nullopt;
+    const int64_t digits = quantity.digits();
+    const int scale = quantity.scale();
+    if (scale >= 2) {
+        // Cancel the factor of 100 first. A denominator bigger than int64 exceeds the numerator.
+        const auto denominator = checkedMultiply(divisor, powersOfTen[static_cast<size_t>(scale - 2)]);
+        if (!denominator) return digits == 0 ? 0 : 1;
+        return digits / *denominator + (digits % *denominator != 0 ? 1 : 0);
+    }
+    const int64_t factor = powersOfTen[static_cast<size_t>(2 - scale)];
+    if (const auto numerator = checkedMultiply(digits, factor)) {
+        return *numerator / divisor + (*numerator % divisor != 0 ? 1 : 0);
+    }
+
+    const auto whole = checkedMultiply(digits / divisor, factor);
+    if (!whole) return nullopt;
+    // Add the fractional numerator at most 100 times, keeping the residue below divisor.
+    const int64_t step = digits % divisor;
+    int64_t remainder = 0;
+    int64_t fraction = 0;
+    for (int64_t index = 0; index < factor; ++index) {
+        if (remainder >= divisor - step) {
+            remainder -= divisor - step;
+            ++fraction;
+        } else {
+            remainder += step;
+        }
+    }
+    return checkedAdd(*whole, fraction + (remainder != 0 ? 1 : 0));
+}
+
 Parsed<CalendarDate> parseIsoDate(string_view text) {
     const string original(text);
     const auto refuse = [&](const char* reason) { return Parsed<CalendarDate>::failure("date", original, reason); };
