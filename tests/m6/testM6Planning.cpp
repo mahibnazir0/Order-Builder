@@ -1,6 +1,8 @@
 // MOD-60 to MOD-64 and MOD-71: service class, filler, segregation, the lane-date planner, the run
 // orchestrator and invalidation, on UFX-7D and small synthetic lane-dates.
 #include "doctest.h"
+#include <random>
+#include <limits>
 #include "m6Filler.hpp"
 #include "m6Fixtures.hpp"
 #include "m6Invalidation.hpp"
@@ -1019,6 +1021,162 @@ TEST_CASE("UT-63-22 PROPOSED: an unused overflowing cube cannot override a weigh
     z.trucks.push_back(PlannedTruck{request.slots[0], {1}, heavier.unit.gross, 100, {}, FullnessLabel::Full});
     CHECK(betterPlan(request, z, a));
     CHECK_FALSE(betterPlan(request, a, z));
+}
+
+TEST_CASE("UT-63-21 PROPOSED: multiplying weight by the competing truck count cannot wrap") {
+    const int64_t maximum = numeric_limits<int64_t>::max();
+    LaneDateRequest request = requestOf({unitOf("Z1", ServiceClass::MustGo, maximum / 2),
+                                         unitOf("Z2", ServiceClass::MustGo, maximum / 2 + 1),
+                                         unitOf("A1", ServiceClass::MustGo, maximum / 2),
+                                         unitOf("A2", ServiceClass::MustGo, 0),
+                                         unitOf("A3", ServiceClass::MustGo, 0)}, 3);
+    request.binding = BindingMeasure::Weight;
+    request.units[0].unitLoadHundredths = 300;
+    request.units[1].unitLoadHundredths = 300;
+    for (size_t index = 2; index < request.units.size(); ++index) request.units[index].unitLoadHundredths = 200;
+    const auto truckWith = [&](size_t slot, size_t unit) {
+        const PlanUnit& cargo = request.units[unit];
+        return PlannedTruck{request.slots[slot], {unit}, cargo.unit.gross, cargo.unitLoadHundredths, {}, FullnessLabel::Full};
+    };
+    LaneDatePlan heavier;
+    heavier.trucks = {truckWith(0, 0), truckWith(1, 1)};
+    LaneDatePlan lighter;
+    lighter.trucks = {truckWith(0, 2), truckWith(1, 3), truckWith(2, 4)};
+    // The heavier plan is above MAX/3 per truck; the lighter is below MAX/3.
+    CHECK(betterPlan(request, heavier, lighter));
+    CHECK_FALSE(betterPlan(request, lighter, heavier));
+}
+
+TEST_CASE_TEMPLATE("UT-64-12 PROPOSED: seeded waves conserve every source and produce the same legal layout after shuffling", Seed,
+                   integral_constant<unsigned, 47u>, integral_constant<unsigned, 144u>, integral_constant<unsigned, 913u>) {
+    const unsigned seed = Seed::value;
+    mt19937 random(seed);
+    for (int sample = 0; sample < 12; ++sample) {
+        CAPTURE(seed);
+        CAPTURE(sample);
+        RunInputs inputs;
+        for (int laneNumber = 0; laneNumber < 8; ++laneNumber) {
+            const string lane = "P-" + to_string(laneNumber);
+            for (int day = 0; day < 3; ++day) {
+                if (random() % 4u != 0u) {
+                    auto slot = m6Fixtures::slot7D(lane, day);
+                    slot.profile.payload = Hundredths(21000 + 7000 * (random() % 9u));
+                    slot.profile.unitLoadCapHundredths = 400;
+                    slot.profile.usableLength = Hundredths(10000);
+                    slot.profile.usableWidth = Hundredths(8000);
+                    slot.capabilityFingerprint = capabilityFingerprint(slot.profile);
+                    inputs.slots.push_back(slot);
+                }
+                if (random() % 5u != 0u) {
+                    auto model = m6Fixtures::model7D();
+                    model.footprintLength = Hundredths(3000 + 500 * (random() % 5u));
+                    model.footprintWidth = Hundredths(3000 + 500 * (random() % 5u));
+                    const string amount = to_string(1 + random() % 25u);
+                    inputs.sources.push_back({lane + "-" + to_string(day), lane, "CS", cases(amount.c_str()),
+                                              plusDays(day), plusDays(day + static_cast<int>(random() % 2u)),
+                                              model, {lane, lane, ""}, random() % 2u == 0u, {}});
+                }
+            }
+        }
+        RunConfig config = m6Fixtures::config7D();
+        config.snapshotFingerprint = runInputsFingerprint(inputs);
+        const RunResult first = runOf(inputs, config);
+        CHECK(summaryOf(runOf(inputs, config)) == summaryOf(first));
+        auto shuffled = inputs;
+        mt19937 permutation(seed + static_cast<unsigned>(sample));
+        shuffle(shuffled.sources.begin(), shuffled.sources.end(), permutation);
+        shuffle(shuffled.slots.begin(), shuffled.slots.end(), permutation);
+        CHECK(runInputsFingerprint(shuffled) == config.snapshotFingerprint);
+        for (const size_t workers : {1, 2, 4, 8}) {
+            config.workers = workers;
+            const RunResult replay = runOf(shuffled, config);
+            CHECK(summaryOf(replay) == summaryOf(first));
+            for (const CandidateKey& key : first.store.liveKeys()) {
+                const CandidateRecord* candidate = replay.store.find(key);
+                REQUIRE(candidate);
+                const auto& a = candidate->content().witness;
+                const auto& b = first.store.find(key)->content().witness;
+                REQUIRE(a.size() == b.size());
+                for (size_t index = 0; index < a.size(); ++index) {
+                    CHECK(a[index].unitId == b[index].unitId);
+                    CHECK(a[index].x == b[index].x);
+                    CHECK(a[index].y == b[index].y);
+                    CHECK(a[index].rotated == b[index].rotated);
+                }
+            }
+        }
+        set<string> physical;
+        set<string> held;
+        for (const CandidateKey& key : first.store.liveKeys()) {
+            const CandidateContent& cargo = first.store.find(key)->content();
+            const auto slot = find_if(inputs.slots.begin(), inputs.slots.end(), [&](const PlannedSlot& entry) {
+                return entry.slot.slotId == cargo.slot.slotId;
+            });
+            REQUIRE(slot != inputs.slots.end());
+            const auto& profile = slot->profile;
+            ValidatorRequest bounds{{}, profile.usableLength, profile.usableWidth};
+            int64_t weight = 0;
+            int64_t occupied = 0;
+            for (const HandlingUnitRecord& unit : cargo.handlingUnits) {
+                CHECK(physical.insert(unit.huId).second);
+                CHECK(unit.height < profile.insideHeight);
+                bounds.items.push_back({unit.huId, unit.footprintLength, unit.footprintWidth, unit.rotationAllowed});
+                weight += unit.gross.count();
+                const auto& line = unit.constituents.front();
+                occupied += 10 * line.quantity.digits();
+                REQUIRE(line.available);
+                CHECK_FALSE(cargo.departureDate < *line.available);
+                CHECK(line.sourceRowId.compare(0, cargo.laneId.size(), cargo.laneId) == 0);
+            }
+            CHECK(weight <= profile.payload.count());
+            CHECK(occupied <= *profile.unitLoadCapHundredths);
+            CHECK(validateWitness(bounds, cargo.witness).accepted);
+            for (size_t i = 0; i < cargo.witness.size(); ++i) {
+                const Placement& a = cargo.witness[i];
+                for (size_t j = i + 1; j < cargo.witness.size(); ++j) {
+                    const Placement& b = cargo.witness[j];
+                    CHECK((a.x.count() + a.xExtent.count() <= b.x.count() || b.x.count() + b.xExtent.count() <= a.x.count() ||
+                           a.y.count() + a.yExtent.count() <= b.y.count() || b.y.count() + b.yExtent.count() <= a.y.count()));
+                }
+            }
+        }
+        for (const PlanSource& source : inputs.sources) {
+            const LedgerEntry* entry = first.ledger.entry({source.sourceRowId, source.nativeUom});
+            REQUIRE(entry);
+            CHECK(entry->heldTotal.plus(entry->unheld) == source.opening);
+            CHECK_FALSE(entry->heldTotal.isNegative());
+            CHECK_FALSE(entry->unheld.isNegative());
+            for (const Hold& hold : entry->holds) {
+                for (const string& id : hold.unitIds) CHECK(held.insert(id).second);
+            }
+        }
+        CHECK(held == physical);
+    }
+}
+
+TEST_CASE("UT-64-13 PROPOSED: long Unicode source identities and field separators stay distinct in run hashes") {
+    RunInputs left = m6Fixtures::ordinary7D();
+    left.sources.front().sourceRowId = string(8192, 'x') + "\xE6\x9D\xB1" + "|a|b";
+    left.sources.front().nativeUom = "c";
+    auto right = left;
+    right.sources.front().sourceRowId = string(8192, 'x') + "\xE6\x9D\xB1" + "|a";
+    right.sources.front().nativeUom = "b|c";
+    CHECK(runInputsFingerprint(left) != runInputsFingerprint(right));
+    right = left;
+    right.sources.front().model.deckTare.reset();
+    left.sources.front().model.deckTare = Hundredths(0);
+    CHECK(runInputsFingerprint(left) != runInputsFingerprint(right));
+    right = left;
+    right.sources.front().model.palletCode.clear();
+    CHECK(runInputsFingerprint(left) != runInputsFingerprint(right));
+}
+
+TEST_CASE("UT-62-08 PROPOSED: exact input for building rounding" * doctest::skip() *
+          doctest::description("SKIP: blocked - needs decision: What exact quantity and scale should M6 use for building truck estimates at a whole-percent threshold?")) {
+    // The legacy estimate has a floating representation; 17.70 is exactly at 70% in decimal.
+    const auto result = buildingSlotTargets({{"A", 17.70L, 0}, {"B", 1.75L, 1}}, 19, 70);
+    REQUIRE(result.count("A") == 1);
+    CHECK(result.at("A") == 18);
 }
 
 }  // TEST_SUITE
