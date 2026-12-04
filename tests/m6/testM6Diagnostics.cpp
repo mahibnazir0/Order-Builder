@@ -1,5 +1,6 @@
 // MOD-03 m6Diagnostics: the closed registry, required fields, deterministic order, no silent drop.
 #include "doctest.h"
+#include <stdexcept>
 #include "m6Diagnostics.hpp"
 
 #include <cstddef>
@@ -155,6 +156,17 @@ TEST_CASE("m6Diagnostics: a log of capacity zero keeps nothing but counts everyt
     const vector<Message> kept = log.sorted();
     REQUIRE(kept.size() == 1);
     CHECK(kept.front().code == MessageCode::X_MESSAGE_LOG_OVERFLOW);
+}
+
+TEST_CASE("UT-03-02: an invalid enum cannot index past the message registry") {
+    const auto unknown = static_cast<MessageCode>(-1);
+    CHECK_THROWS_AS(codeSpec(unknown), std::out_of_range);
+    MessageLog log(1);
+    const auto error = log.add(Message{unknown, "", nullopt, {}, {}});
+    REQUIRE(error);
+    CHECK(error->field == "code");
+    CHECK(log.sorted().empty());
+    CHECK(log.droppedCount() == 0);
 }
 
 }  // TEST_SUITE

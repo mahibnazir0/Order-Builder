@@ -92,7 +92,7 @@ auto dateKey(const optional<CalendarDate>& date) {
 
 const vector<CodeSpec>& messageRegistry() { return registry; }
 
-const CodeSpec& codeSpec(MessageCode code) { return registry[static_cast<size_t>(code)]; }
+const CodeSpec& codeSpec(MessageCode code) { return registry.at(static_cast<size_t>(code)); }
 
 bool messageLess(const Message& left, const Message& right) {
     return forward_as_tuple(left.code, left.lane, dateKey(left.date), left.sourceRows, left.evidence) <
@@ -102,6 +102,9 @@ bool messageLess(const Message& left, const Message& right) {
 MessageLog::MessageLog(size_t capacity) : capacity_(capacity) { kept_.reserve(capacity); }
 
 optional<UnitError> MessageLog::add(Message message) {
+    if (static_cast<size_t>(message.code) >= registry.size()) {
+        return UnitError{"code", to_string(static_cast<int>(message.code)), "unknown diagnostic code"};
+    }
     const CodeSpec& spec = codeSpec(message.code);
     const auto refuse = [&](const char* field) {
         return UnitError{field, spec.name, string("required by ") + spec.name};
