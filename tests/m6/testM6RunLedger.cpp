@@ -360,4 +360,22 @@ TEST_CASE("m6RunLedger: a negative opening and a key opened twice are refused") 
     CHECK(ledger.hold({"c", 1}, friday, {{cs("unknown"), cases("1")}}, 0).refusal == LedgerRefusal::UnknownSource);
 }
 
+TEST_CASE("UT-70-15 PROPOSED: a claim that would create an unrepresentable remainder is atomic") {
+    RunLedger ledger("run-1", "snapshot");
+    const auto maximum = cases("9223372036854775807");
+    REQUIRE_FALSE(ledger.open(cs("fits"), cases("10")));
+    REQUIRE_FALSE(ledger.open(cs("edge"), maximum));
+    const auto version = ledger.version();
+    const HoldOwner owner{"candidate", 1};
+    const auto claim = ledger.hold(owner, friday, {{cs("fits"), cases("1"), {"whole"}},
+                                                  {cs("edge"), cases("0.1"), {"partial"}}}, version);
+    CHECK_FALSE(claim.committed);
+    CHECK(claim.refusal == LedgerRefusal::Overflow);
+    CHECK(ledger.version() == version);
+    CHECK(ledger.entry(cs("fits"))->unheld == cases("10"));
+    CHECK(ledger.entry(cs("edge"))->unheld == maximum);
+    CHECK(ledger.keysHeldBy(owner).empty());
+    CHECK(ledger.checkInvariant().holds);
+}
+
 }  // TEST_SUITE

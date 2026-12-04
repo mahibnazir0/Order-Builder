@@ -62,7 +62,7 @@ CommitResult RunLedger::holdAll(const vector<HoldClaim>& claims, uint64_t readVe
 
     // Validate every line of every claim against the state as it would be after the earlier ones,
     // so lines on one key are checked together; nothing is written until all pass.
-    map<SourceKey, ExactQty> claimed;
+    map<SourceKey, pair<ExactQty, ExactQty>> totals;  // held and unheld after the staged lines
     set<HoldOwner> owners;
     set<string> units;
     for (const HoldClaim& claim : claims) {
@@ -80,11 +80,15 @@ CommitResult RunLedger::holdAll(const vector<HoldClaim>& claims, uint64_t readVe
             for (const string& unitId : line.unitIds) {
                 if (heldUnits_.count(unitId) > 0 || !units.insert(unitId).second) return refused(LedgerRefusal::UnitAlreadyHeld, unitId);
             }
-            const auto [slot, inserted] = claimed.emplace(line.source, zero);
-            const optional<ExactQty> total = slot->second.plus(line.quantity);
-            if (!total) return refused(LedgerRefusal::Overflow, line.source.sourceRowId);
-            slot->second = *total;
-            if (found->second.unheld < slot->second) return refused(LedgerRefusal::OverHold, line.source.sourceRowId);
+            const LedgerEntry& entry = found->second;
+            auto slot = totals.emplace(line.source, make_pair(entry.heldTotal, entry.unheld)).first;
+            if (slot->second.second < line.quantity) return refused(LedgerRefusal::OverHold, line.source.sourceRowId);
+            const auto held = slot->second.first.plus(line.quantity);
+            const auto unheld = slot->second.second.minus(line.quantity);
+            const auto withPublished = held ? held->plus(entry.published) : nullopt;
+            const auto opening = withPublished && unheld ? withPublished->plus(*unheld) : nullopt;
+            if (!opening || *opening != entry.opening) return refused(LedgerRefusal::Overflow, line.source.sourceRowId);
+            slot->second = {*held, *unheld};
         }
     }
 
@@ -94,13 +98,16 @@ CommitResult RunLedger::holdAll(const vector<HoldClaim>& claims, uint64_t readVe
         for (const HoldLine& line : claim.lines) {
             LedgerEntry& entry = entries_.at(line.source);
             entry.holds.push_back(Hold{claim.owner, claim.departure, line.quantity, line.unitIds});
-            entry.heldTotal = *entry.heldTotal.plus(line.quantity);
-            entry.unheld = *entry.unheld.minus(line.quantity);
             entry.changedAtVersion = next;
             for (const string& unitId : line.unitIds) heldUnits_.emplace(unitId, claim.owner);
             if (find(keys.begin(), keys.end(), line.source) == keys.end()) keys.push_back(line.source);
         }
         owners_.emplace(claim.owner, std::move(keys));
+    }
+    for (const auto& [key, total] : totals) {
+        LedgerEntry& entry = entries_.at(key);
+        entry.heldTotal = total.first;
+        entry.unheld = total.second;
     }
     version_ = next;
     return CommitResult{true, version_, LedgerRefusal::None, ""};
