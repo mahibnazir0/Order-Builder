@@ -66,8 +66,17 @@ public:
             raiseFullnessMessage(plan_.trucks.back());
             ruleBlockedBuildings_.clear();
         }
+        set<string> atLimitSources;
         for (size_t index = 0; index < request_.units.size(); ++index) {
-            if (!placed[index]) plan_.unplaced.push_back(index);
+            if (placed[index]) continue;
+            plan_.unplaced.push_back(index);
+            if (heightAtLimit_.count(index) > 0) {
+                for (const Constituent& part : request_.units[index].unit.constituents) atLimitSources.insert(part.sourceRowId);
+            }
+        }
+        if (!atLimitSources.empty()) {
+            plan_.messages.push_back(Message{MessageCode::E_HEIGHT_AT_LIMIT_UNRESOLVED, request_.laneId, request_.departure,
+                                             {atLimitSources.begin(), atLimitSources.end()}, {}});
         }
         if (timeLimitHit_) plan_.messages.push_back(Message{MessageCode::W_TIME_LIMIT_HIT, request_.laneId, request_.departure, {}, {}});
         return std::move(plan_);
@@ -89,6 +98,10 @@ private:
             return Refusal::Rule;
         }
         if (unit.unit.cargoForm == CargoForm::NeedsMapping) return Refusal::Undecided;
+        if (!strictlyBelow(unit.unit.height, slot.profile.insideHeight)) {
+            if (unit.unit.height == slot.profile.insideHeight) heightAtLimit_.insert(index);
+            return Refusal::ProvenNoFit;
+        }
 
         vector<size_t> trial = truck.units;
         trial.push_back(index);
@@ -153,6 +166,7 @@ private:
     bool withFiller_;
     size_t mixedTrucks_ = 0;
     bool timeLimitHit_ = false;
+    set<size_t> heightAtLimit_;
     set<string> ruleBlockedBuildings_;  // buildings kept apart on the current truck
     LaneDatePlan plan_;
 };

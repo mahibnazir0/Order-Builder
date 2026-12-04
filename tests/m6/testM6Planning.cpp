@@ -811,6 +811,26 @@ TEST_CASE("UT-63-19: a load exactly at payload, cap and floor length is legal, a
           StackRefusal::HeightAtLimit);
 }
 
+TEST_CASE("UT-32-15 PROPOSED: candidate planning leaves cargo at or above inside height unheld") {
+    const PlannedSlot slot = cappedSlot("L1", 0, 3);
+    const auto limit = slot.profile.insideHeight.count();
+    RunInputs inputs{{sourceOf("BELOW", "L1", "10", 0, 0), sourceOf("AT", "L1", "10", 0, 0),
+                      sourceOf("ABOVE", "L1", "10", 0, 0)}, {slot}, "synthetic"};
+    inputs.sources[0].model.height = Hundredths(limit - 1);
+    inputs.sources[1].model.height = Hundredths(limit);
+    inputs.sources[2].model.height = Hundredths(limit + 1);
+
+    const RunResult result = runOf(inputs);
+    CHECK(result.ledger.entry({"BELOW", "CS"})->heldTotal == cases("10"));
+    CHECK(result.ledger.entry({"AT", "CS"})->unheld == cases("10"));
+    CHECK(result.ledger.entry({"ABOVE", "CS"})->unheld == cases("10"));
+    CHECK(countOf(result.messages, MessageCode::E_HEIGHT_AT_LIMIT_UNRESOLVED) == 1);
+    const auto placed = loadsOn(result, "L1", 0);
+    CHECK(placed.size() == 1);
+    CHECK(placed.count("BELOW") == 1);
+    CHECK(result.ledger.checkInvariant().holds);
+}
+
 TEST_CASE("UT-64-02 UT-70-14 R08: a failed first commit leaves nothing visible; Friday commits in lane order before Saturday plans") {
     const auto runWith = [](size_t workers) {
         RunInputs inputs{{sourceOf("L1-A", "L1", "10", 0, 0), sourceOf("L1-B", "L1", "10", 0, 0), sourceOf("L2-A", "L2", "10", 0, 0),
