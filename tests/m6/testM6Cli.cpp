@@ -47,6 +47,14 @@ int cli(const string& args, const fs::path& log) {
 #endif
 }
 
+// doctest builds a _MESSAGE text lazily, while it reports the assertion (always under --success,
+// as m6RealData runs). contents() asserts too, and an assertion inside that report crashes doctest
+// 2.4.11, so the log is read before the assertion that shows it.
+void requireCliSuccess(int status, const fs::path& log) {
+    const string cliOutput = contents(log);
+    REQUIRE_MESSAGE(status == 0, cliOutput);
+}
+
 const auto& temp = testTemp::runTempFolder();
 
 string cliPaths(const ob::m6::LegacyInputPaths& paths, const fs::path& params) {
@@ -75,8 +83,7 @@ struct TestRun {
 
     fs::path run(const string& name, size_t workers = 1) const {
         const fs::path output = folder / name;
-        const int status = cli(args + " --output " + shellPath(output) + " --workers " + to_string(workers), log);
-        REQUIRE_MESSAGE(status == 0, contents(log));
+        requireCliSuccess(cli(args + " --output " + shellPath(output) + " --workers " + to_string(workers), log), log);
         return output;
     }
 };
@@ -230,8 +237,7 @@ TEST_CASE("UT-94-05 PROPOSED: run the November extracts through the M6 executabl
                       " --pallets " + shellPath(findFile(archive, "Customer2-Pallet-Data.csv")) + " --output " + shellPath(output) + " --workers 4";
         const auto assignment = archive / "assigned-pallets.json";
         if (fs::is_regular_file(assignment)) args += " --assigned-pallets " + shellPath(assignment);
-        const int status = cli(args, log);
-        REQUIRE_MESSAGE(status == 0, contents(log));
+        requireCliSuccess(cli(args, log), log);
         const json machine = json::parse(contents(output / "machine.json"));
         CHECK(machine.at("ledger").at("invariant_ok") == true);
         CHECK(machine.at("board").at("authorized_slots").get<int>() > 0);
