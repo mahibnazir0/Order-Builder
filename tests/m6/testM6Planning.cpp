@@ -974,4 +974,24 @@ TEST_CASE("UT-71-09: each rebuild scope gives its own deterministic affected set
           vector<LaneDate>{{"L1", friday}, {"L2", friday}, {"L3", friday}});
 }
 
+TEST_CASE("UT-64-11 PROPOSED: separator-bearing source keys keep their own cargo") {
+    const RunInputs input{
+        {{"a|b", "L1", "c", cases("10"), friday, friday, m6Fixtures::model7D(), {"G1", "B1", ""}, false, {}},
+         {"a", "L2", "b|c", cases("10"), friday, friday, m6Fixtures::model7D(), {"G2", "B2", ""}, false, {}}},
+        {m6Fixtures::slot7D("L1", 0), m6Fixtures::slot7D("L2", 0)}, "synthetic"};
+    const RunResult run = runOf(input);
+    CHECK(loadsOn(run, "L1", 0) == map<string, long long>{{"a|b", 1}});
+    CHECK(loadsOn(run, "L2", 0) == map<string, long long>{{"a", 1}});
+    for (const auto& source : input.sources) {
+        const LedgerEntry* entry = run.ledger.entry({source.sourceRowId, source.nativeUom});
+        REQUIRE(entry);
+        CHECK(entry->heldTotal == source.opening);
+        CHECK(entry->unheld.isZero());
+    }
+    RunInputs reversed = input;
+    reverse(reversed.sources.begin(), reversed.sources.end());
+    CHECK(runInputsFingerprint(reversed) == runInputsFingerprint(input));
+    CHECK(summaryOf(runOf(reversed)) == summaryOf(run));
+}
+
 }  // TEST_SUITE

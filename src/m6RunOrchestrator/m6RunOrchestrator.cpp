@@ -34,7 +34,7 @@ public:
             model.rotationAllowed = source.rotationAllowed;
             const Parsed<HandlingUnitsResult> units = buildHandlingUnits(
                 {source.sourceRowId, source.nativeUom, source.opening, source.available, source.due, ServiceClass::MustGo, HoldReason::Due}, model);
-            if (units.ok()) sourceUnits_[source.sourceRowId + "|" + source.nativeUom] = units.value->units;
+            if (units.ok()) sourceUnits_[{source.sourceRowId, source.nativeUom}] = units.value->units;
             if (!source.otherEligibleLanes.empty()) {
                 result_.messages.push_back(Message{MessageCode::E_CROSS_LANE_SOURCE_UNAPPROVED,
                                                    source.laneId.empty() ? source.otherEligibleLanes.front() : source.laneId, nullopt,
@@ -101,7 +101,7 @@ private:
                 continue;
             }
             // A source's physical units were built once from its opening; those already held are gone.
-            const auto units = sourceUnits_.find(source.sourceRowId + "|" + source.nativeUom);
+            const auto units = sourceUnits_.find({source.sourceRowId, source.nativeUom});
             if (units == sourceUnits_.end()) continue;
             // Offer free units only up to the unheld quantity, so a hold that names no units (a
             // competing claim) still bounds what the plan can take.
@@ -270,7 +270,7 @@ private:
     const RunInputs& inputs_;
     const RunConfig& config_;
     RunResult result_;
-    map<string, vector<HandlingUnitRecord>> sourceUnits_;  // per source and unit, built once from the opening
+    map<SourceKey, vector<HandlingUnitRecord>> sourceUnits_;  // per source and unit, built once from the opening
     mutex eventsMutex_;
 };
 
