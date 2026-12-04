@@ -872,4 +872,20 @@ TEST_CASE("UT-30-11: product 105553001 on an identified master revision" * docte
     FAIL("blocked by I1 - product-master revision not identified");
 }
 
+TEST_CASE("UT-10-13 PROPOSED: directory and missing-file inputs return a typed refusal") {
+    const auto paths = m6LegacyDay::write("unreadable_legacy_input", m6LegacyDay::Day{});
+    const auto snapshot = freezeLegacy(paths, {});
+    REQUIRE(snapshot.ok());
+    auto changed = paths;
+    changed.demand = filesystem::path(paths.demand).parent_path().string();
+    const auto directory = freezeLegacy(changed, {});
+    REQUIRE_FALSE(directory.ok());
+    CHECK(directory.error->field == "demand");
+    CHECK(changedSinceFreeze(*snapshot.value, changed) == vector<string>{"demand"});
+    changed.demand = (filesystem::path(changed.demand) / "missing.json").string();
+    const auto missing = runLegacy(changed, {}, m6Fixtures::config7D());
+    REQUIRE_FALSE(missing.ok());
+    CHECK(missing.error->field == "demand");
+}
+
 }  // TEST_SUITE

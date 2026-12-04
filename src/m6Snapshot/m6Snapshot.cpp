@@ -21,9 +21,14 @@ namespace ob::m6 {
 namespace {
 
 optional<string> fileBytes(const string& path) {
+    if (!isRegularFile(path)) return nullopt;
     ifstream file(path, ios::binary);
     if (!file) return nullopt;
-    return string(istreambuf_iterator<char>(file), istreambuf_iterator<char>());
+    try {
+        return string(istreambuf_iterator<char>(file), istreambuf_iterator<char>());
+    } catch (const ios_base::failure&) {
+        return nullopt;
+    }
 }
 
 // The exact binary64 value as its odd integer mantissa and power of two ("75p2" is 75 x 2^2 = 300),
@@ -147,7 +152,7 @@ Parsed<LegacySnapshot> freezeLegacy(const LegacyInputPaths& paths, const LegacyC
     LegacySnapshot snapshot;
     for (const auto& [role, path] : roles) {
         optional<std::string> content = fileBytes(path);
-        if (!content || !isRegularFile(path)) return refuse(role, path, "file cannot be read");
+        if (!content) return refuse(role, path, "file cannot be read");
         snapshot.files.push_back(InputFileRecord{role, sha256Hex(*content), content->size()});
         bytes.push_back(std::move(*content));
     }
