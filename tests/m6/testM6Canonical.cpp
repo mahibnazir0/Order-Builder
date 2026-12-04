@@ -154,4 +154,21 @@ TEST_CASE("UT-02-10 PROPOSED: duplicate keys cannot hide a refused JSON value") 
     CHECK(textOf(*distinct.value) == R"({"left":{"qty":1},"right":{"qty":2}})");
 }
 
+TEST_CASE("UT-02-11 PROPOSED: nested signed integers stay exact at the JSON boundary") {
+    const string boundary = "[-9223372036854775808,9223372036854775807]";
+    const string nested = string(64, '[') + boundary + string(64, ']');
+    const auto parsed = parseJsonValue(nested);
+    REQUIRE(parsed.ok());
+    CHECK(textOf(*parsed.value) == nested);
+    CHECK_FALSE(parseJsonValue("[-9223372036854775809]").ok());
+    CHECK_FALSE(parseJsonValue("[9223372036854775808]").ok());
+    CHECK_FALSE(parseJsonValue("[18446744073709551616]").ok());
+}
+
+TEST_CASE("UT-02-12 PROPOSED: maximum canonical input nesting" * doctest::skip() *
+          doctest::description("SKIP: blocked - needs decision: What maximum JSON nesting depth should M6 accept?")) {
+    const string deeplyNested = string(10000, '[') + "0" + string(10000, ']');
+    CHECK_FALSE(parseJsonValue(deeplyNested).ok());
+}
+
 }  // TEST_SUITE

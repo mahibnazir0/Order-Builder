@@ -237,4 +237,32 @@ TEST_CASE("m6Units: checked arithmetic refuses every overflow") {
     CHECK(*checkedMultiply(0, smallest) == 0);
 }
 
+TEST_CASE("UT-00-16 PROPOSED: checked arithmetic rejects one past each signed limit") {
+    const int64_t low = numeric_limits<int64_t>::min();
+    const int64_t high = numeric_limits<int64_t>::max();
+    CHECK(checkedAdd(low + 1, -1) == low);
+    CHECK(checkedAdd(high - 1, 1) == high);
+    CHECK_FALSE(checkedAdd(low, -1));
+    CHECK_FALSE(checkedAdd(high, 1));
+    CHECK(checkedMultiply(low / 2, 2) == low);
+    CHECK_FALSE(checkedMultiply(low / 2 - 1, 2));
+    CHECK_FALSE(checkedMultiply(low, -1));
+    CHECK_FALSE(checkedMultiply(-1, low));
+    CHECK_FALSE(checkedMultiply(high, high));
+    CHECK(checkedMultiply(high, 0) == 0);
+    CHECK((quantity("9223372036854775806").plus(quantity("1"))) == quantity("9223372036854775807"));
+    CHECK_FALSE(quantity("9223372036854775807").plus(quantity("1")));
+    CHECK_FALSE(quantity("-9223372036854775807").minus(quantity("1")));
+}
+
+TEST_CASE("UT-00-17 PROPOSED: decimal aliases normalize and oversized tokens are refused") {
+    CHECK(quantity("-000.00").canonicalText() == "0");
+    CHECK(quantity("000.10") == quantity("0.1"));
+    CHECK(quantity("000.10").canonicalText() == "0.1");
+    CHECK(inchesOf("000.10") == 10);
+    const string tooLarge(4096, '9');
+    CHECK_FALSE(ExactQty::parse(tooLarge).ok());
+    CHECK_FALSE(parseInches(tooLarge, RoundingRule::RejectExtraPrecision).ok());
+}
+
 }  // TEST_SUITE
