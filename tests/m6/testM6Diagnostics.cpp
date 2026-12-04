@@ -169,4 +169,22 @@ TEST_CASE("UT-03-02: an invalid enum cannot index past the message registry") {
     CHECK(log.droppedCount() == 0);
 }
 
+TEST_CASE("UT-03-05: a full log keeps the earliest sorted entries with any worker count") {
+    const vector<Message> messages = {calendarConflict("L2", 1), calendarConflict("L1", 2),
+                                      calendarConflict("L1", 1), calendarConflict("L0", 3)};
+    const auto exactlyFull = sortedFrom(messages, messages.size(), 1);
+    REQUIRE(exactlyFull.size() == messages.size());
+    CHECK(exactlyFull.back().lane == "L2");
+    for (const size_t workers : {1, 2, 4, 8}) {
+        CAPTURE(workers);
+        const auto overflow = sortedFrom(messages, 2, workers);
+        REQUIRE(overflow.size() == 3);
+        CHECK(overflow[0].lane == "L0");
+        CHECK(overflow[1].lane == "L1");
+        CHECK(overflow[1].date == CalendarDate{2026, 11, 1});
+        CHECK(overflow[2].code == MessageCode::X_MESSAGE_LOG_OVERFLOW);
+        CHECK(overflow[2].evidence.at("dropped") == "2");
+    }
+}
+
 }  // TEST_SUITE
