@@ -888,4 +888,90 @@ TEST_CASE("UT-10-13 PROPOSED: directory and missing-file inputs return a typed r
     CHECK(missing.error->field == "demand");
 }
 
+TEST_CASE("UT-10-14 PROPOSED: runLegacy keeps exact numeric TRANS and quarantines malformed rows") {
+    auto day = m6LegacyDay::Day{};
+    day.demandRows = {strRow("fraction", "UFX-PROD", "2026-11-27", "1.25"),
+                      strRow("string", "UFX-PROD", "2026-11-27", R"("125")"),
+                      strRow("null", "UFX-PROD", "2026-11-27", "null"),
+                      strRow("zero", "UFX-PROD", "2026-11-27", "0"),
+                      strRow("negative", "UFX-PROD", "2026-11-27", "-1"),
+                      strRow("duplicate", "UFX-PROD", "2026-11-27", "1"),
+                      strRow("duplicate", "UFX-PROD", "2026-11-27", "2"),
+                      strRow("unknown", "MISSING", "2026-11-27", "1"),
+                      strRow("limit", "UFX-PROD", "2026-11-27", "9223372036854775807")};
+    LegacyRunSettings settings;
+    settings.equipment.catalogue["53F"] =
+        CapabilityInput{Hundredths(24000), Hundredths(10000), Hundredths(11000), Hundredths(210000), int64_t{1000}, false, false};
+    const auto result = runLegacy(write("malformed_quantities", day), settings, m6Fixtures::config7D());
+    REQUIRE(result.ok());
+    const auto& run = *result.value;
+    REQUIRE(run.snapshot.nativeQuantities.size() == day.demandRows.size());
+    CHECK(run.snapshot.nativeQuantities[0] == *ExactQty::parse("1.25").value);
+    CHECK_FALSE(run.snapshot.nativeQuantities[1]);
+    CHECK_FALSE(run.snapshot.nativeQuantities[2]);
+    CHECK(run.snapshot.nativeQuantities.back() == *ExactQty::parse("9223372036854775807").value);
+    REQUIRE(run.inputs.sources.size() == 1);
+    CHECK(run.inputs.sources.front().sourceRowId == "fraction/10");
+    const auto* line = run.run.ledger.entry({"fraction/10", "CS"});
+    REQUIRE(line);
+    CHECK(line->heldTotal.isZero());
+    CHECK(line->unheld == *ExactQty::parse("1.25").value);
+    CHECK(count_if(run.messages.begin(), run.messages.end(), [](const Message& message) {
+        return message.code == MessageCode::E_INPUT_DUPLICATE_ROW;
+    }) == 2);
+
+    day.demandRows.clear();
+    const auto empty = runLegacy(write("empty_demand", day), settings, m6Fixtures::config7D());
+    REQUIRE(empty.ok());
+    CHECK(empty.value->inputs.slots.size() == 1);
+    CHECK(empty.value->run.ledger.entries().empty());
+    CHECK(empty.value->run.store.liveKeys().empty());
+}
+
+TEST_CASE("UT-22-07: reordering valid legacy bookings and demand preserves keyed cargo and slot IDs") {
+    auto day = m6LegacyDay::Day{};
+    day.demandRows = {strRow("A", "UFX-PROD", "2026-11-27", "100"),
+                      strRow("B", "UFX-PROD", "2026-11-28", "50", "CS", "3000", "4000")};
+    day.bookings = {booking("2026-11-27", "1"), booking("2026-11-28", "1", "3000", "4000")};
+    LegacyRunSettings settings;
+    settings.equipment.catalogue["53F"] =
+        CapabilityInput{Hundredths(24000), Hundredths(10000), Hundredths(11000), Hundredths(210000), int64_t{1000}, false, false};
+    settings.measures.emplace(make_pair("UFX-PROD", "TLD"),
+                              UnitLoadMeasures{Hundredths(200), Hundredths(1000), Hundredths(4800), Hundredths(4000), Hundredths(5000)});
+    const auto first = runLegacy(write("legacy_order_original", day), settings, m6Fixtures::config7D(1));
+    REQUIRE(first.ok());
+    reverse(day.demandRows.begin(), day.demandRows.end());
+    reverse(day.bookings.begin(), day.bookings.end());
+    const auto second = runLegacy(write("legacy_order_reversed", day), settings, m6Fixtures::config7D(8));
+    REQUIRE(second.ok());
+    CHECK(first.value->snapshot.fingerprint != second.value->snapshot.fingerprint);
+    CHECK(runInputsFingerprint(first.value->inputs) == runInputsFingerprint(second.value->inputs));
+    const auto selected = [](const LegacyRun& run) {
+        map<string, vector<string>> selectedBySlot;
+        for (const CandidateKey& key : run.run.store.liveKeys()) {
+            const auto& candidate = run.run.store.find(key)->content();
+            auto& units = selectedBySlot[candidate.slot.slotId];
+            for (const HandlingUnitRecord& unit : candidate.handlingUnits) units.push_back(unit.huId);
+        }
+        return selectedBySlot;
+    };
+    const auto cargo = selected(*first.value);
+    REQUIRE(cargo.size() == 2);
+    CHECK(cargo == selected(*second.value));
+}
+
+TEST_CASE("UT-30-12: unknown explicit pallet code at the legacy entry" * doctest::skip() *
+          doctest::description("SKIP: blocked - needs decision: Which diagnostic code should runLegacy emit for an unknown explicit PalletID under D5?")) {
+    const auto paths = m6LegacyDay::write("unknown_assigned_pallet_run", m6LegacyDay::Day{});
+    LegacyRunSettings settings;
+    settings.assignedPalletIds.emplace("R1/10", "UNKNOWN");
+    const auto run = runLegacy(paths, settings, m6Fixtures::config7D());
+    REQUIRE(run.ok());
+    CHECK(run.value->inputs.sources.empty());
+    CHECK(run.value->run.store.liveKeys().empty());
+    CHECK(count_if(run.value->messages.begin(), run.value->messages.end(), [](const Message& message) {
+        return message.code == MessageCode::X_PALLET_ASSIGNMENT_UNKNOWN && message.sourceRows == vector<string>{"R1/10"};
+    }) == 1);
+}
+
 }  // TEST_SUITE

@@ -1,5 +1,6 @@
 // MOD-21 m6Authorization and MOD-23 m6SevenDayView.
 #include "doctest.h"
+#include "m6Ctl.hpp"
 #include "m6Authorization.hpp"
 #include "m6Fixtures.hpp"
 #include "m6LegacyDay.hpp"
@@ -353,6 +354,24 @@ TEST_CASE("UT-23-05: with no authorized departure the view anchors on the run da
 
 TEST_CASE("UT-23-06: the approved anchor rule" * doctest::skip() * doctest::description("SKIP: blocked by A2 - anchor rule not approved")) {
     FAIL("blocked by A2 - anchor rule not approved");
+}
+
+TEST_CASE("UT-20-09 PROPOSED: one-day leap and year-end windows keep inclusive date boundaries") {
+    const CalendarDate leap{2024, 2, 29};
+    const CalendarDate yearEnd{2026, 12, 31};
+    const CtlWindow one{leap, leap, leap, false};
+    CHECK(one.eligibleDates() == vector<CalendarDate>{leap});
+    CHECK_FALSE(one.contains(addDays(leap, -1)));
+    CHECK(one.contains(leap));
+    CHECK_FALSE(one.contains(addDays(leap, 1)));
+    const CtlWindow empty{leap, addDays(leap, 1), leap, false};
+    CHECK(empty.eligibleDates().empty());
+    CHECK_FALSE(empty.contains(leap));
+    const CtlWindow crossing{yearEnd, yearEnd, addDays(yearEnd, 1), false};
+    CHECK(crossing.eligibleDates() == vector<CalendarDate>{yearEnd, {2027, 1, 1}});
+    CHECK_FALSE(parseIsoDate("2024-02-30").ok());
+    CHECK_FALSE(parseIsoDate("1900-02-29").ok());
+    CHECK(parseIsoDate("2000-02-29").ok());
 }
 
 }  // TEST_SUITE
