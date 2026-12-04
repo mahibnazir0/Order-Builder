@@ -7,7 +7,7 @@
 // PalletID wins, MOD-30), builds the slots from the valid bookings with their resolved trailer
 // profile, computes the run fingerprint itself from the frozen snapshot and the run inputs, and
 // plans. Nothing here guesses a physical fact the inputs do not give: the unit-load measures per
-// product and pallet type, the trailer catalogue and the building of each M5 group are settings.
+// product and pallet type, the trailer catalogue and any trusted building IDs are settings.
 // A line with no measures becomes a NEEDS_MAPPING unit (E_CARGO_FORM_UNMAPPED), never a guessed
 // size. A line the join or conversion refuses is not planned and is reported in `messages`, as the
 // join reports it (E_JOIN_MISSING, X_LEGACY_ROW_EXCLUDED, ...).
@@ -16,6 +16,7 @@
 #include "m6Equipment.hpp"
 #include "m6RunOrchestrator.hpp"
 #include "m6Snapshot.hpp"
+#include "paramsTypes.hpp"
 
 #include <map>
 #include <string>
@@ -41,9 +42,12 @@ struct LegacyRunSettings {
     LegacyConfig config;
     EquipmentSettings equipment;
     std::map<std::pair<std::string, std::string>, UnitLoadMeasures> measures;  // (product ID, pallet ID)
-    // By M5 group "<PLANNER_SNP>|<LOCFRNO>". A group with no entry is its own building with no site,
-    // so it shares no truck with another group.
+    // Trusted building IDs by "<PLANNER_SNP>|<LOCFRNO>"; an entry keeps its lines in its building
+    // (UT-62-01). Lines without one are grouped as M5 groups them: M2's segregate over the demand
+    // file's DNM block with doNotMixReading, so unflagged planners on a lane may share a truck and a
+    // flagged planner (Strict) shares none.
     std::map<std::string, SegregationGroup> groups;
+    ob::SegregationReading doNotMixReading = ob::SegregationReading::Strict;  // M2Params' default
     // Explicit order-item PalletID by source row ID ("<IDPR>/<BNFPO>"); the STR feed carries none.
     std::map<std::string, std::string> assignedPalletIds;
     // Optional fingerprints of the files and overrides used to resolve these settings, by role.

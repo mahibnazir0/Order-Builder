@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <fstream>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -40,6 +41,47 @@ const CalendarDate wednesday{2026, 11, 25};
 const CalendarDate friday{2026, 11, 27};
 
 ExactQty qty(const char* text) { return *ExactQty::parse(text).value; }
+
+// Lines R1 (planner S1) and R2 (the planner given), 100 CS each, on one lane and date: one whole
+// unit load each, light and small enough to share one trailer.
+Day twoPlannerDay(const string& secondPlanner, const string& slots) {
+    Day day;
+    day.demandRows = {strRow("R1", "UFX-PROD", "2026-11-27", "100"),
+                      strRow("R2", "UFX-PROD", "2026-11-27", "100", "CS", "2027", "2528", secondPlanner)};
+    day.bookings = {booking("2026-11-27", slots)};
+    return day;
+}
+
+LegacyRunSettings fittingSettings() {
+    LegacyRunSettings settings;
+    settings.equipment.catalogue["53F"] =
+        CapabilityInput{Hundredths(24000), Hundredths(10000), Hundredths(11000), Hundredths(210000), int64_t{1000}, false, false};
+    settings.equipment.defaultCode = "53F";
+    settings.measures.insert({{"UFX-PROD", "TLD"},
+                              UnitLoadMeasures{Hundredths(200), Hundredths(1000), Hundredths(4800), Hundredths(4000), Hundredths(5000), 0, false}});
+    return settings;
+}
+
+LegacyRun legacyRunOf(const string& name, const Day& day, const LegacyRunSettings& settings) {
+    RunConfig config;
+    config.runId = "run-1";
+    Parsed<LegacyRun> parsed = runLegacy(write(name, day), settings, config);
+    REQUIRE_MESSAGE(parsed.ok(), (parsed.error ? parsed.error->reason : ""));
+    return std::move(*parsed.value);
+}
+
+vector<set<string>> sourceRowsPerTruck(const LegacyRun& legacy) {
+    vector<set<string>> trucks;
+    for (const LaneDateOutcome& outcome : legacy.run.laneDates) {
+        for (const CandidateKey& key : outcome.candidates) {
+            set<string>& rows = trucks.emplace_back();
+            for (const HandlingUnitRecord& unit : legacy.run.store.find(key)->content().handlingUnits) {
+                for (const auto& part : unit.constituents) rows.insert(part.sourceRowId);
+            }
+        }
+    }
+    return trucks;
+}
 
 }  // namespace
 
@@ -972,6 +1014,50 @@ TEST_CASE("UT-30-12: unknown explicit pallet code at the legacy entry" * doctest
     CHECK(count_if(run.value->messages.begin(), run.value->messages.end(), [](const Message& message) {
         return message.code == MessageCode::X_PALLET_ASSIGNMENT_UNKNOWN && message.sourceRows == vector<string>{"R1/10"};
     }) == 1);
+}
+
+TEST_CASE("UT-62-09 PROPOSED: in a legacy run two planners with no do-not-mix flag share a truck, as in M5's lane group") {
+    const LegacyRun legacy = legacyRunOf("segregationShared", twoPlannerDay("S2", "1"), fittingSettings());
+    CHECK(sourceRowsPerTruck(legacy) == vector<set<string>>{{"R1/10", "R2/10"}});
+    CHECK_FALSE(hasMessage(legacy.run.messages, MessageCode::W_SEGREGATION));
+}
+
+TEST_CASE("UT-62-02 (legacy run): a do-not-mix flagged planner never shares a truck, even inside one trusted building") {
+    Day day = twoPlannerDay("S2", "2");
+    day.doNotMixRows = {doNotMixRow("S2")};
+    const LegacyRun legacy = legacyRunOf("segregationFlagged", day, fittingSettings());
+    CHECK(sourceRowsPerTruck(legacy) == vector<set<string>>{{"R1/10"}, {"R2/10"}});
+    CHECK(hasMessage(legacy.run.messages, MessageCode::W_SEGREGATION));
+
+    LegacyRunSettings oneBuilding = fittingSettings();
+    oneBuilding.groups["S1|2027"] = SegregationGroup{"S1|2027", "B1", "SITE-1"};
+    oneBuilding.groups["S2|2027"] = SegregationGroup{"S2|2027", "B1", "SITE-1"};
+    CHECK(sourceRowsPerTruck(legacyRunOf("segregationFlaggedOneBuilding", day, oneBuilding)) == vector<set<string>>{{"R1/10"}, {"R2/10"}});
+}
+
+TEST_CASE("UT-62-01 (legacy run): explicit trusted building IDs keep two unflagged planners apart") {
+    LegacyRunSettings settings = fittingSettings();
+    settings.groups["S1|2027"] = SegregationGroup{"S1|2027", "B1", "SITE-1"};
+    settings.groups["S2|2027"] = SegregationGroup{"S2|2027", "B2", "SITE-2"};
+    const LegacyRun legacy = legacyRunOf("segregationBuildings", twoPlannerDay("S2", "2"), settings);
+    CHECK(sourceRowsPerTruck(legacy) == vector<set<string>>{{"R1/10"}, {"R2/10"}});
+    bool named = false;
+    for (const Message& message : legacy.run.messages) {
+        if (message.code == MessageCode::W_SEGREGATION) named = named || message.evidence.at("buildings") == "B1,B2";
+    }
+    CHECK(named);
+}
+
+TEST_CASE("UT-62-10 PROPOSED: the do-not-mix reading is M5's: Strict keeps flagged planners apart, FlaggedVsNormal only from unflagged ones") {
+    Day bothFlagged = twoPlannerDay("S2", "2");
+    bothFlagged.doNotMixRows = {doNotMixRow("S1"), doNotMixRow("S2")};
+    Day oneFlagged = twoPlannerDay("S2", "2");
+    oneFlagged.doNotMixRows = {doNotMixRow("S2")};
+    LegacyRunSettings settings = fittingSettings();
+    CHECK(sourceRowsPerTruck(legacyRunOf("readingStrict", bothFlagged, settings)) == vector<set<string>>{{"R1/10"}, {"R2/10"}});
+    settings.doNotMixReading = ob::SegregationReading::FlaggedVsNormal;
+    CHECK(sourceRowsPerTruck(legacyRunOf("readingFlaggedVsNormal", bothFlagged, settings)) == vector<set<string>>{{"R1/10", "R2/10"}});
+    CHECK(sourceRowsPerTruck(legacyRunOf("readingFlaggedVsNormalOne", oneFlagged, settings)) == vector<set<string>>{{"R1/10"}, {"R2/10"}});
 }
 
 TEST_CASE("UT-30-14 PROPOSED: representable unit loads survive overflowing conversion intermediates") {

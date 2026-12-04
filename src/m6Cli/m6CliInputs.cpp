@@ -1,6 +1,7 @@
 #include "m6CliInputs.hpp"
 
 #include "json.hpp"
+#include "paramsFields.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -297,6 +298,15 @@ LegacyRunSettings cliLegacySettings(const CliInputs& inputs, RunConfig& run) {
     run.floor.budget.searchNodes = budgetValue(m6Floor, "searchNodes",
                                              budgetValue(floor, "searchStateLimit", run.floor.budget.searchNodes));
     run.floor.stagesEnabled[3] = m6Floor.value("generalSearch", true);
+    // The same key, values and default as M2's params loader, which M5 reads it through.
+    if (params.contains("doNotMixReading")) {
+        const string reading = ob::readString(params.at("doNotMixReading"), "doNotMixReading");
+        if (reading == "FlaggedVsNormal") {
+            settings.doNotMixReading = ob::SegregationReading::FlaggedVsNormal;
+        } else if (reading != "Strict") {
+            throw invalid_argument("params: doNotMixReading must be Strict or FlaggedVsNormal");
+        }
+    }
     const string heightRule = params.value("floorDeckHeight", string("Included"));
     if (heightRule != "Included" && heightRule != "Excluded") throw invalid_argument("unknown floorDeckHeight");
     readMeasures(inputs, floor.value("allowRotation", false), heightRule == "Included", settings);

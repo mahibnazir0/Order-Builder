@@ -4,6 +4,7 @@
 #include "m6Conversion.hpp"
 #include "m6Joins.hpp"
 #include "m6Slots.hpp"
+#include "segregation.hpp"
 
 #include <optional>
 
@@ -34,6 +35,31 @@ UnitLoadModel modelOf(const ConvertedLine& line, const LegacyRunSettings& settin
     return model;
 }
 
+// M5's segregation key of every demand line, from M2's own segregate rather than a copy of its rule.
+// A line's key depends only on the line and the DNM block, so no line is excluded here.
+vector<ob::GroupKey> segregationKeys(const ob::DemandFile& demand, ob::SegregationReading reading) {
+    vector<ob::JoinedLine> lines(demand.str.size());
+    for (size_t index = 0; index < lines.size(); ++index) lines[index].str = &demand.str[index];
+    const ob::SegregationResult segregation = ob::segregate(lines, demand.dnm, reading, vector<bool>(lines.size(), false));
+    vector<ob::GroupKey> keys(lines.size());
+    for (const ob::SegregatedGroup& group : segregation.groups) {
+        for (const size_t index : group.lineIndices) keys[index] = group.key;
+    }
+    return keys;
+}
+
+// A flagged line's building is its own group, so canShareTruck keeps it off every other group's
+// truck, even one in the same trusted building.
+SegregationGroup segregationGroupOf(const ob::GroupKey& key, const ob::STRRecord& demand, const LegacyRunSettings& settings) {
+    string groupId = key.locationFrom + "|" + key.locationTo + "|" + key.shipCondition;
+    if (key.isSegregated) groupId += key.segregant.empty() ? "|DNM" : "|DNM|" + key.segregant;
+    const auto trusted = settings.groups.find(demand.planner_snp + "|" + demand.locfrno);
+    if (trusted == settings.groups.end()) return {groupId, groupId, ""};
+    if (!key.isSegregated) return trusted->second;
+    groupId += "|" + trusted->second.building;
+    return {groupId, groupId, ""};
+}
+
 }  // namespace
 
 string legacyRunFingerprint(const string& snapshotFingerprint, const RunInputs& inputs) {
@@ -48,6 +74,7 @@ Parsed<LegacyRun> runLegacy(const LegacyInputPaths& paths, const LegacyRunSettin
 
     LegacyJoin join = joinLegacy(snapshot, settings.config);
     vector<Message> messages = std::move(join.exceptions);
+    const vector<ob::GroupKey> segregationKeyOfLine = segregationKeys(snapshot.demand, settings.doNotMixReading);
     for (const JoinedRow& row : join.rows) {
         const auto assigned = settings.assignedPalletIds.find(row.sourceRowId);
         const Parsed<ConvertedLine> line =
@@ -64,12 +91,10 @@ Parsed<LegacyRun> runLegacy(const LegacyInputPaths& paths, const LegacyRunSettin
             continue;
         }
         const Parsed<CalendarDate> available = parseIsoDate(demand.avail_date);
-        const string groupId = demand.planner_snp + "|" + demand.locfrno;
-        const auto group = settings.groups.find(groupId);
         inputs.sources.push_back(PlanSource{row.sourceRowId, row.laneId, line.value->nativeUom, line.value->nativeQuantity,
                                                    available.ok() ? optional<CalendarDate>(*available.value) : nullopt, *due.value,
                                                    modelOf(*line.value, settings),
-                                                   group != settings.groups.end() ? group->second : SegregationGroup{groupId, groupId, ""},
+                                                   segregationGroupOf(segregationKeyOfLine[row.lineIndex], demand, settings),
                                                    false, {}});
         inputs.sources.back().rotationAllowed = inputs.sources.back().model.rotationAllowed;
     }

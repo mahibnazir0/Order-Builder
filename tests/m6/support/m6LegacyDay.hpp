@@ -24,9 +24,9 @@ inline const std::string productHeader = "ID,Description,Length,Width,Height,Str
 inline const std::string weekdayCtl = R"({"ZDATE":"","ZDAY":"WEDNESDAY","LEVEL_LOAD_START":2,"LEVEL_LOAD_END":6,"AUTO_O2":2})";
 
 inline std::string strRow(const std::string& idpr, const std::string& matnr, const std::string& date, const std::string& trans, const std::string& uom = "CS",
-              const std::string& origin = "2027", const std::string& destination = "2528") {
+              const std::string& origin = "2027", const std::string& destination = "2528", const std::string& planner = "S1") {
     return R"({"IDPR":")" + idpr + R"(","BNFPO":10,"LOCFRNO":")" + origin + R"(","LOCTONO":")" + destination + R"(","MATNR":")" +
-           matnr + R"(","DATFR_TA":")" + date + R"(","DATTO_TA":")" + date + R"(","SHIP_COND":"TL","PLANNER_SNP":"S1","CONFIRMED_DATE":")" +
+           matnr + R"(","DATFR_TA":")" + date + R"(","DATTO_TA":")" + date + R"(","SHIP_COND":"TL","PLANNER_SNP":")" + planner + R"(","CONFIRMED_DATE":")" +
            date + R"(","AVAIL_DATE":")" + date + R"(","TPRIO":1,"TRANS":)" + trans + R"(,"AVAIL_QTY":0,"UNITOFMEAS":")" + uom +
            R"(","CTL_DATE":")" + date + R"("})";
 }
@@ -45,6 +45,10 @@ inline std::string bookingRow(const std::string& departure, const std::string& a
            R"(,"EBELN":"")" + extraField + "}";
 }
 
+inline std::string doNotMixRow(const std::string& planner, const std::string& origin = "2027") {
+    return R"({"PLANNER_SNP":")" + planner + R"(","LOCFRNO":")" + origin + R"("})";
+}
+
 inline std::string joined(const std::vector<std::string>& parts) {
     std::string text;
     for (std::size_t index = 0; index < parts.size(); ++index) text += (index ? "," : "") + parts[index];
@@ -56,6 +60,7 @@ struct Day {
     std::vector<std::string> ctlRows = {weekdayCtl};
     std::vector<std::string> bookings = {booking("2026-11-27", "1")};
     std::vector<std::string> productRows = {"UFX-PROD,Synthetic,40,48,50,5,CS,2,10,10,100,TLD"};
+    std::vector<std::string> doNotMixRows;
     std::string request = requestId;
 };
 
@@ -64,7 +69,7 @@ inline LegacyInputPaths write(const std::string& name, const Day& day) {
     std::filesystem::create_directories(folder);
     LegacyInputPaths paths{(folder / "demand.json").string(), (folder / "products.csv").string(), (folder / "placeholder.json").string()};
     std::ofstream(paths.demand) << R"({"REQUEST_ID":")" << day.request << R"(","STR":[)" << joined(day.demandRows) << R"(],"CTL":[)"
-                           << joined(day.ctlRows) << R"(],"DNM":[]})";
+                           << joined(day.ctlRows) << R"(],"DNM":[)" << joined(day.doNotMixRows) << "]}";
     std::ofstream products(paths.product);
     products << productHeader << "\n";
     for (const std::string& row : day.productRows) products << row << "\n";

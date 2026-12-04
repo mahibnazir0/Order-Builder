@@ -197,6 +197,26 @@ TEST_CASE("UT-94-04 PROPOSED: M6 planning output bytes survive replay and worker
     CHECK(raw.at("semantic_hash") == json::parse(contents(first / "machine.json")).at("semantic_hash"));
 }
 
+TEST_CASE("UT-94-07 PROPOSED: the M6 command accepts M5's two do-not-mix readings and refuses any other") {
+    const TestRun fixture("cli-do-not-mix-reading");
+    const auto paramsWithReading = [&](const string& reading) {
+        string text = contents(fixture.params);
+        text.insert(1, R"("doNotMixReading":")" + reading + R"(",)");
+        const fs::path params = fixture.folder / (reading + ".json");
+        ofstream(params, ios::binary) << text;
+        return params;
+    };
+    for (const char* reading : {"Strict", "FlaggedVsNormal"}) {
+        const fs::path output = fixture.folder / (string("accepted-") + reading);
+        requireCliSuccess(cli(cliPaths(fixture.paths, paramsWithReading(reading)) + " --output " + shellPath(output), fixture.log), fixture.log);
+    }
+    const fs::path refused = fixture.folder / "refused";
+    CHECK(cli(cliPaths(fixture.paths, paramsWithReading("Loose")) + " --output " + shellPath(refused), fixture.log) == 4);
+    CHECK(contents(fixture.log).find("X_CONFIGURATION_REFUSED") != string::npos);
+    CHECK(contents(fixture.log).find("doNotMixReading must be Strict or FlaggedVsNormal") != string::npos);
+    CHECK_FALSE(fs::exists(refused));
+}
+
 TEST_CASE("UT-94-06 PROPOSED: the shipped params file runs the M6 command with general search off and the stage 1 and 2 budgets at their defaults") {
     const TestRun fixture("cli-shipped-params");
     const fs::path shippedParams = "config/orderBuilderParams.json";
