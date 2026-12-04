@@ -46,6 +46,8 @@ struct LegacyRunSettings {
     std::map<std::string, SegregationGroup> groups;
     // Explicit order-item PalletID by source row ID ("<IDPR>/<BNFPO>"); the STR feed carries none.
     std::map<std::string, std::string> assignedPalletIds;
+    // Optional fingerprints of the files and overrides used to resolve these settings, by role.
+    std::map<std::string, std::string> settingsFingerprints;
 };
 
 struct LegacyRun {

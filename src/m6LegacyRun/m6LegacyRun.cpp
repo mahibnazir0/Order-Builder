@@ -91,6 +91,15 @@ Parsed<LegacyRun> runLegacy(const LegacyInputPaths& paths, const LegacyRunSettin
     }
 
     config.snapshotFingerprint = legacyRunFingerprint(snapshot.fingerprint, inputs);
+    if (!settings.settingsFingerprints.empty()) {
+        vector<string> identity{"legacy-run-settings", config.snapshotFingerprint};
+        for (const auto& [role, fingerprint] : settings.settingsFingerprints) {
+            identity.push_back(role);
+            identity.push_back(fingerprint);
+        }
+        config.snapshotFingerprint = contentId(identity);
+    }
+    if (config.runId.empty()) config.runId = snapshot.requestId;
     config.pullForwardDays = settings.config.pullForwardDays;
     Parsed<RunResult> run = runPlan(inputs, config);
     if (!run.ok()) return Parsed<LegacyRun>::failure(run.error->field, run.error->text, run.error->reason);
