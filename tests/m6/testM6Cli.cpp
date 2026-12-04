@@ -1,6 +1,7 @@
 #include "doctest.h"
 #include "json.hpp"
 #include "m6Canonical.hpp"
+#include "m6FloorChecker.hpp"
 #include "m6LegacyDay.hpp"
 #include "../customerData.hpp"
 
@@ -194,6 +195,19 @@ TEST_CASE("UT-94-04 PROPOSED: M6 planning output bytes survive replay and worker
     const json raw = json::parse(contents(parallel / "machine-raw.json"));
     CHECK(raw.at("workers") == 4);
     CHECK(raw.at("semantic_hash") == json::parse(contents(first / "machine.json")).at("semantic_hash"));
+}
+
+TEST_CASE("UT-94-06 PROPOSED: the shipped params file runs the M6 command with general search off and the stage 1 and 2 budgets at their defaults") {
+    const TestRun fixture("cli-shipped-params");
+    const fs::path shippedParams = "config/orderBuilderParams.json";
+    const fs::path output = fixture.folder / "shipped";
+    requireCliSuccess(cli(cliPaths(fixture.paths, shippedParams) + " --output " + shellPath(output), fixture.log), fixture.log);
+    const json manifest = json::parse(contents(output / "evidence-manifest.json"));
+    const json& values = manifest.at("configuration_values");
+    CHECK(values.at("params_sha256") == ob::m6::sha256Hex(contents(shippedParams)));
+    CHECK(values.at("floor_general_search_enabled") == false);
+    CHECK(values.at("floor_row_sequences") == ob::m6::FloorBudget{}.rowSequences);
+    CHECK(values.at("floor_templates") == ob::m6::FloorBudget{}.templates);
 }
 
 TEST_CASE("UT-11-11: AP3 availability equals departure" * doctest::skip() *
