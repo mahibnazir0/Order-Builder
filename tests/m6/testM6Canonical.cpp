@@ -146,4 +146,12 @@ TEST_CASE("UT-40-10: the capability fingerprint changes with a 0.01 lb payload c
     CHECK(capabilityFingerprint(capped) != capabilityFingerprint(paperProfile()));
 }
 
+TEST_CASE("UT-02-10 PROPOSED: duplicate keys cannot hide a refused JSON value") {
+    CHECK_FALSE(parseJsonValue(R"({"qty":1.25,"qty":2})").ok());
+    CHECK_FALSE(parseJsonValue(R"([{"qty":1,"\u0071ty":2}])").ok());
+    const auto distinct = parseJsonValue(R"({"left":{"qty":1},"right":{"qty":2}})");
+    REQUIRE(distinct.ok());
+    CHECK(textOf(*distinct.value) == R"({"left":{"qty":1},"right":{"qty":2}})");
+}
+
 }  // TEST_SUITE

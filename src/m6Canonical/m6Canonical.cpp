@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <limits>
+#include <set>
 
 using namespace std;
 
@@ -244,8 +245,21 @@ Parsed<CanonicalValue> fromJson(const nlohmann::json& json, const std::string& p
 }  // namespace
 
 Parsed<CanonicalValue> parseJsonValue(string_view text) {
-    const nlohmann::json json = nlohmann::json::parse(text.begin(), text.end(), nullptr, false);
+    using Json = nlohmann::json;
+    vector<set<std::string>> objectKeys;
+    optional<std::string> duplicate;
+    const auto collectKeys = [&](int, Json::parse_event_t event, Json& value) {
+        if (event == Json::parse_event_t::object_start) objectKeys.emplace_back();
+        if (event == Json::parse_event_t::object_end) objectKeys.pop_back();
+        if (event == Json::parse_event_t::key) {
+            const auto& key = value.get_ref<const std::string&>();
+            if (!objectKeys.back().insert(key).second && !duplicate) duplicate = key;
+        }
+        return true;
+    };
+    const Json json = Json::parse(text.begin(), text.end(), collectKeys, false);
     if (json.is_discarded()) return Parsed<CanonicalValue>::failure("json", std::string(text), "malformed JSON");
+    if (duplicate) return Parsed<CanonicalValue>::failure("json", *duplicate, "duplicate object key");
     return fromJson(json, "$");
 }
 
