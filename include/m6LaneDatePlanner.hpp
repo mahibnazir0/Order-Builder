@@ -72,7 +72,7 @@ struct LaneDateRequest {
     std::vector<PlanUnit> units;  // required first, then filler, each in canonical order
     SegregationRules segregation;
     FloorConfig floor;
-    StackingConfig stacking;
+    StackingConfig stacking{};
 };
 
 enum class FullnessLabel { Full, NotFullNoGoodsLeft, RuleLimited, FitCheckIncomplete };
@@ -84,7 +84,7 @@ struct PlannedTruck {
     std::int64_t unitLoadHundredths;
     FloorResult floor;  // over the floor units only
     FullnessLabel fullness;
-    std::vector<StackedUnit> stacked;  // units standing on a floor unit
+    std::vector<StackedUnit> stacked{};  // units standing on a floor unit
 };
 
 struct LaneDatePlan {

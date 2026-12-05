@@ -107,7 +107,7 @@ struct CandidateContent {
     Legality legality;
     std::string geometryProofId;
     std::vector<Placement> witness;  // floor units only
-    std::vector<StackedUnit> stacked;  // every other unit, by position and level
+    std::vector<StackedUnit> stacked{};  // every other unit, by position and level
 };
 
 enum class T3Status { Pending, Accepted, Rejected };
