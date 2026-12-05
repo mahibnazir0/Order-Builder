@@ -5,6 +5,7 @@
 #include "../../runTempFolder.hpp"
 #include "doctest.h"
 #include "m6Snapshot.hpp"
+#include "m6Units.hpp"
 
 #include <cstddef>
 #include <filesystem>
@@ -23,11 +24,19 @@ inline const std::string requestId = "#STR_PA4400_20261125154458#";  // run date
 inline const std::string productHeader = "ID,Description,Length,Width,Height,Strength,UoM,Weight,Cases_Layer,Layers_Unit_Load,Cases_Unit_Load,Pallet_ID";
 inline const std::string weekdayCtl = R"({"ZDATE":"","ZDAY":"WEDNESDAY","LEVEL_LOAD_START":2,"LEVEL_LOAD_END":6,"AUTO_O2":2})";
 
+// The day before an ISO date: the fixtures' default AVAIL_DATE, so a line due on a departure
+// can take it under either availability offset (0 or the default 1).
+inline std::string dayBefore(const std::string& date) {
+    return ob::m6::isoText(ob::m6::addDays(*ob::m6::parseIsoDate(date).value, -1));
+}
+
 inline std::string strRow(const std::string& idpr, const std::string& matnr, const std::string& date, const std::string& trans, const std::string& uom = "CS",
-              const std::string& origin = "2027", const std::string& destination = "2528", const std::string& planner = "S1") {
+              const std::string& origin = "2027", const std::string& destination = "2528", const std::string& planner = "S1",
+              const std::string& available = "") {
+    const std::string availDate = available.empty() ? dayBefore(date) : available;
     return R"({"IDPR":")" + idpr + R"(","BNFPO":10,"LOCFRNO":")" + origin + R"(","LOCTONO":")" + destination + R"(","MATNR":")" +
            matnr + R"(","DATFR_TA":")" + date + R"(","DATTO_TA":")" + date + R"(","SHIP_COND":"TL","PLANNER_SNP":")" + planner + R"(","CONFIRMED_DATE":")" +
-           date + R"(","AVAIL_DATE":")" + date + R"(","TPRIO":1,"TRANS":)" + trans + R"(,"AVAIL_QTY":0,"UNITOFMEAS":")" + uom +
+           date + R"(","AVAIL_DATE":")" + availDate + R"(","TPRIO":1,"TRANS":)" + trans + R"(,"AVAIL_QTY":0,"UNITOFMEAS":")" + uom +
            R"(","CTL_DATE":")" + date + R"("})";
 }
 

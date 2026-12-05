@@ -1060,6 +1060,65 @@ TEST_CASE("UT-62-10 PROPOSED: the do-not-mix reading is M5's: Strict keeps flagg
     CHECK(sourceRowsPerTruck(legacyRunOf("readingFlaggedVsNormalOne", oneFlagged, settings)) == vector<set<string>>{{"R1/10"}, {"R2/10"}});
 }
 
+namespace {
+
+// One line due Friday 2026-11-27, with the AVAIL_DATE given, and one Friday booking.
+Day availabilityDay(const string& availDate) {
+    Day day;
+    day.demandRows = {strRow("R1", "UFX-PROD", "2026-11-27", "100", "CS", "2027", "2528", "S1", availDate)};
+    day.bookings = {booking("2026-11-27", "1")};
+    return day;
+}
+
+LegacyRunSettings offsetSettings(int offset) {
+    LegacyRunSettings settings = fittingSettings();
+    settings.availabilityOffsetDays = offset;
+    return settings;
+}
+
+size_t loadsOf(const LegacyRun& legacy) {
+    size_t loads = 0;
+    for (const LaneDateOutcome& outcome : legacy.run.laneDates) loads += outcome.candidates.size();
+    return loads;
+}
+
+}  // namespace
+
+TEST_CASE("UT-61-13 PROPOSED: the availability offset is 1 by default, the client's AvailableBy = AVAIL_DATE + 1 day") {
+    CHECK(LegacyRunSettings{}.availabilityOffsetDays == 1);
+    const LegacyRun legacy = legacyRunOf("availabilityDefault", availabilityDay("2026-11-26"), LegacyRunSettings(fittingSettings()));
+    REQUIRE(legacy.inputs.sources.size() == 1);
+    CHECK(legacy.inputs.sources[0].available == friday);
+}
+
+TEST_CASE("UT-61-14 PROPOSED: offset 0: a line available on the departure day departs that day (M5's legacy reading)") {
+    const LegacyRun sameDay = legacyRunOf("availabilityOffset0Same", availabilityDay("2026-11-27"), offsetSettings(0));
+    REQUIRE(sameDay.inputs.sources.size() == 1);
+    CHECK(sameDay.inputs.sources[0].available == friday);
+    CHECK(loadsOf(sameDay) == 1);
+    CHECK(sameDay.run.ledger.entry({"R1/10", "CS"})->unheld.isZero());
+
+    const LegacyRun dayAfter = legacyRunOf("availabilityOffset0After", availabilityDay("2026-11-28"), offsetSettings(0));
+    CHECK(loadsOf(dayAfter) == 0);
+    CHECK(dayAfter.run.ledger.entry({"R1/10", "CS"})->unheld == qty("100"));
+}
+
+TEST_CASE("UT-61-15 PROPOSED: offset 1: the AVAIL_DATE day itself is too early, the day after is the boundary") {
+    const LegacyRun sameDay = legacyRunOf("availabilityOffset1Same", availabilityDay("2026-11-27"), offsetSettings(1));
+    REQUIRE(sameDay.inputs.sources.size() == 1);
+    CHECK(sameDay.inputs.sources[0].available == CalendarDate{2026, 11, 28});
+    CHECK(loadsOf(sameDay) == 0);
+    CHECK(sameDay.run.ledger.entry({"R1/10", "CS"})->unheld == qty("100"));
+    bool notYetAvailable = false;
+    for (const NotHeld& entry : sameDay.run.notHeld) notYetAvailable = notYetAvailable || (entry.sourceRowId == "R1/10" && entry.reason == "NOT_YET_AVAILABLE");
+    CHECK(notYetAvailable);
+
+    const LegacyRun boundary = legacyRunOf("availabilityOffset1Boundary", availabilityDay("2026-11-26"), offsetSettings(1));
+    CHECK(boundary.inputs.sources[0].available == friday);
+    CHECK(loadsOf(boundary) == 1);
+    CHECK(boundary.run.ledger.entry({"R1/10", "CS"})->unheld.isZero());
+}
+
 TEST_CASE("UT-30-14 PROPOSED: representable unit loads survive overflowing conversion intermediates") {
     const auto max = *ExactQty::parse("9223372036854775807").value;
     const auto whole = deriveUnitLoads(max, max.digits());

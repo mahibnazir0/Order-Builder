@@ -52,6 +52,10 @@ struct LegacyRunSettings {
     ob::SegregationReading doNotMixReading = ob::SegregationReading::Strict;  // M2Params' default
     // Explicit order-item PalletID by source row ID ("<IDPR>/<BNFPO>"); the STR feed carries none.
     std::map<std::string, std::string> assignedPalletIds;
+    // Days added to a line's AVAIL_DATE to give the first day it may depart. The client's own
+    // solver feed has AvailableBy = AVAIL_DATE + 1 day on every November line, so 1 is the
+    // default; 0 is M5's legacy reading (available on the AVAIL_DATE day itself).
+    int availabilityOffsetDays = 1;
     // Optional fingerprints of the files and overrides used to resolve these settings, by role.
     std::map<std::string, std::string> settingsFingerprints;
 };

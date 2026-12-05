@@ -306,6 +306,15 @@ LegacyRunSettings cliLegacySettings(const CliInputs& inputs, RunConfig& run) {
     run.floor.budget.searchNodes = budgetValue(m6Floor, "searchNodes",
                                              budgetValue(floor, "searchStateLimit", run.floor.budget.searchNodes));
     run.floor.stagesEnabled[3] = m6Floor.value("generalSearch", true);
+    // Days added to AVAIL_DATE before a line may depart (default 1, the client's solver feed).
+    const json m6Params = params.value("m6", json::object());
+    if (m6Params.contains("availabilityOffsetDays")) {
+        const auto& offset = m6Params.at("availabilityOffsetDays");
+        if (!offset.is_number_integer() || offset.get<long long>() < 0 || offset.get<long long>() > 31) {
+            throw invalid_argument("m6.availabilityOffsetDays must be an integer from 0 to 31");
+        }
+        settings.availabilityOffsetDays = static_cast<int>(offset.get<long long>());
+    }
     // Stacking (MOD-32) is off unless m6.stacking.enabled is true; it then reads M2's own keys
     // from the same params file: the CRI safe limits, the blank-CRI ruling and the trailer's
     // maxStackDepth.

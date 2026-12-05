@@ -228,6 +228,8 @@ TEST_CASE("UT-94-06 PROPOSED: the shipped params file runs the M6 command with g
     CHECK(values.at("floor_general_search_enabled") == false);
     CHECK(values.at("floor_row_sequences") == ob::m6::FloorBudget{}.rowSequences);
     CHECK(values.at("floor_templates") == ob::m6::FloorBudget{}.templates);
+    CHECK(values.at("stacking_enabled") == true);
+    CHECK(values.at("availability_offset_days") == 1);
 }
 
 TEST_CASE("UT-11-11: AP3 availability equals departure" * doctest::skip() *

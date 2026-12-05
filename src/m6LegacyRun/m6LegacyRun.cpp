@@ -93,8 +93,10 @@ Parsed<LegacyRun> runLegacy(const LegacyInputPaths& paths, const LegacyRunSettin
             continue;
         }
         const Parsed<CalendarDate> available = parseIsoDate(demand.avail_date);
+        const optional<CalendarDate> firstDeparture =
+            available.ok() ? optional<CalendarDate>(addDays(*available.value, settings.availabilityOffsetDays)) : nullopt;
         inputs.sources.push_back(PlanSource{row.sourceRowId, row.laneId, line.value->nativeUom, line.value->nativeQuantity,
-                                                   available.ok() ? optional<CalendarDate>(*available.value) : nullopt, *due.value,
+                                                   firstDeparture, *due.value,
                                                    modelOf(*line.value, settings),
                                                    segregationGroupOf(segregationKeyOfLine[row.lineIndex], demand, settings),
                                                    false, {}});

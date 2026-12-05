@@ -353,6 +353,7 @@ void runCommand(const Options& options, const string& command) {
                          .set("floor_templates", CanonicalValue::integer(budget.templates))
                          .set("floor_general_search_enabled", CanonicalValue::boolean(config.floor.stagesEnabled[3]))
                          .set("stacking_enabled", CanonicalValue::boolean(config.stacking.enabled))
+                         .set("availability_offset_days", CanonicalValue::integer(settings.availabilityOffsetDays))
                          .set("params_sha256", CanonicalValue::string(sha256Hex(files.params.bytes)))
                          .set("trailer_override", CanonicalValue::string(options.trailer)));
         bundle.write("evidence-manifest.json", jsonText(manifest));
