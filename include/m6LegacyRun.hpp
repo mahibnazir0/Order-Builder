@@ -36,6 +36,8 @@ struct UnitLoadMeasures {
     Hundredths height;
     int cri = 0;
     bool rotationAllowed = false;
+    Hundredths ownWeightAbove{0};
+    std::optional<Hundredths> maxWeightAbove{};
 };
 
 struct LegacyRunSettings {

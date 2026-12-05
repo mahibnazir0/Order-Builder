@@ -11,6 +11,8 @@
 #include "m6Segregation.hpp"
 #include "m6ServiceClass.hpp"
 #include "m6Stacks.hpp"
+#include "m6T3Projection.hpp"
+#include "json.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -1237,6 +1239,205 @@ TEST_CASE("UT-64-14 PROPOSED: reversing unapproved eligible lanes preserves the 
     CHECK_FALSE(messageLess(replay.messages.front(), first.messages.front()));
     CHECK(first.ledger.entry({source.sourceRowId, source.nativeUom})->unheld == source.opening);
     CHECK(replay.ledger.entry({source.sourceRowId, source.nativeUom})->unheld == source.opening);
+}
+
+// ---- Stacking in the planner (MOD-32 rules wired into MOD-63), PROPOSED ----
+namespace {
+
+// UFX-7D's floor holds ten 48 x 40 positions; this profile lifts the payload and the cap so only
+// the floor and the stack rules limit the truck.
+TrailerProfile roomyProfile() {
+    TrailerProfile profile = m6Fixtures::profile7D();
+    profile.payload = Hundredths(10000000);
+    profile.unitLoadCapHundredths = 10000;
+    return profile;
+}
+
+StackingConfig stackingOn() {
+    StackingConfig stacking;
+    stacking.enabled = true;
+    for (const int limit : {5, 299, 549, 799, 1149, 1499, 1849, 2199, 3099, 3599}) stacking.criSafeLimit.push_back(Hundredths(limit * 100));
+    return stacking;
+}
+
+// Ready-to-stack units: CRI 9 (3,599 lb), 50 in tall, 210 lb, 48 x 40.
+vector<PlanUnit> stackableUnits(const string& prefix, size_t count) {
+    vector<PlanUnit> units = unitsOf(prefix, count, ServiceClass::MustGo);
+    for (PlanUnit& unit : units) unit.unit.cri = 9;
+    return units;
+}
+
+LaneDateRequest stackRequest(vector<PlanUnit> units) {
+    LaneDateRequest request = requestOf(std::move(units), 1, roomyProfile());
+    request.stacking = stackingOn();
+    return request;
+}
+
+}  // namespace
+
+TEST_CASE("UT-63-30 PROPOSED: with stacking off the planner never stacks") {
+    const LaneDatePlan plan = planLaneDate(requestOf(stackableUnits("A", 12), 1, roomyProfile()));
+    REQUIRE(plan.trucks.size() == 1);
+    CHECK(plan.trucks[0].unitIndices.size() == 10);
+    CHECK(plan.trucks[0].stacked.empty());
+    CHECK(plan.unplaced.size() == 2);
+}
+
+TEST_CASE("UT-63-31 PROPOSED: units the floor cannot take stand on floor units, and only then") {
+    const LaneDateRequest request = stackRequest(stackableUnits("A", 12));
+    const LaneDatePlan plan = planLaneDate(request);
+    REQUIRE(plan.trucks.size() == 1);
+    const PlannedTruck& truck = plan.trucks[0];
+    CHECK(plan.unplaced.empty());
+    CHECK(truck.unitIndices.size() == 12);
+    CHECK(truck.floor.witness.size() == 10);
+    REQUIRE(truck.stacked.size() == 2);
+    // The floor fills first; the two left over go on the earliest positions, one each (a third
+    // unit would reach 150 in).
+    CHECK(truck.stacked[0].unitId == "A10");
+    CHECK(truck.stacked[0].baseUnitId == "A00");
+    CHECK(truck.stacked[0].level == 2);
+    CHECK(truck.stacked[1].unitId == "A11");
+    CHECK(truck.stacked[1].baseUnitId == "A01");
+    const vector<FloorItem> items = floorItemsOfTruck(request, truck);
+    CHECK(items.size() == 10);
+    ValidatorRequest check{{}, request.slots[0].profile.usableLength, request.slots[0].profile.usableWidth};
+    for (const FloorItem& item : items) check.items.push_back({item.unitId, item.length, item.width, item.rotationAllowed});
+    CHECK(validateWitness(check, truck.floor.witness).accepted);
+}
+
+TEST_CASE("UT-63-32 PROPOSED: a stack exactly at the inside height is refused, one below it is taken") {
+    vector<PlanUnit> atLimit = stackableUnits("A", 11);
+    for (PlanUnit& unit : atLimit) unit.unit.height = Hundredths(5500);  // two make 110 in, the inside height
+    const LaneDatePlan refused = planLaneDate(stackRequest(atLimit));
+    CHECK(refused.trucks[0].stacked.empty());
+    CHECK(refused.unplaced.size() == 1);
+
+    vector<PlanUnit> below = stackableUnits("A", 11);
+    for (PlanUnit& unit : below) unit.unit.height = Hundredths(5499);
+    const LaneDatePlan taken = planLaneDate(stackRequest(below));
+    CHECK(taken.trucks[0].stacked.size() == 1);
+    CHECK(taken.unplaced.empty());
+}
+
+TEST_CASE("UT-63-33 PROPOSED: the CRI safe limit counts the base's own upper layers and everything above") {
+    vector<PlanUnit> units = stackableUnits("A", 11);
+    for (PlanUnit& unit : units) unit.unit.cri = 1;  // criSafeLimitLb[1]: 299 lb
+    for (PlanUnit& unit : units) unit.ownWeightAbove = Hundredths(8900);  // 89 + 210 = 299: at the limit
+    CHECK(planLaneDate(stackRequest(units)).trucks[0].stacked.size() == 1);
+    for (PlanUnit& unit : units) unit.ownWeightAbove = Hundredths(8901);
+    const LaneDatePlan over = planLaneDate(stackRequest(units));
+    CHECK(over.trucks[0].stacked.empty());
+    CHECK(over.unplaced.size() == 1);
+    for (PlanUnit& unit : units) unit.unit.cri = 0;  // blank CRI never carries unless the params allow it
+    for (PlanUnit& unit : units) unit.ownWeightAbove = Hundredths(0);
+    CHECK(planLaneDate(stackRequest(units)).trucks[0].stacked.empty());
+    LaneDateRequest blankAllowed = stackRequest(units);
+    blankAllowed.stacking.blankCriIsStackable = true;
+    CHECK(planLaneDate(blankAllowed).trucks[0].stacked.size() == 1);
+}
+
+TEST_CASE("UT-63-34 PROPOSED: the unit load's own weight-above limit binds when the master gives one") {
+    vector<PlanUnit> units = stackableUnits("A", 11);
+    for (PlanUnit& unit : units) unit.maxWeightAbove = Hundredths(20999);  // the top weighs 210 lb
+    CHECK(planLaneDate(stackRequest(units)).trucks[0].stacked.empty());
+    for (PlanUnit& unit : units) unit.maxWeightAbove = Hundredths(21000);
+    CHECK(planLaneDate(stackRequest(units)).trucks[0].stacked.size() == 1);
+    StackUnit base{units[0].unit, 9, Hundredths(0), false, false, "", Hundredths(41999)};
+    StackUnit top{units[1].unit, 9, Hundredths(0), false, false, ""};
+    CHECK(checkStack({base, top, top}, {Hundredths(20000), stackingOn().criSafeLimit, false, {}}).refusal == StackRefusal::UnitLimitExceeded);
+}
+
+TEST_CASE("UT-63-35 PROPOSED: a partial unit load rides on top but never carries") {
+    vector<PlanUnit> partialBases = stackableUnits("A", 11);
+    for (size_t index = 0; index < 10; ++index) partialBases[index].unit.cargoForm = CargoForm::PartialUnitLoadOnDeck;
+    const LaneDatePlan refused = planLaneDate(stackRequest(partialBases));
+    CHECK(refused.trucks[0].stacked.empty());
+
+    vector<PlanUnit> partialTop = stackableUnits("A", 11);
+    partialTop[10].unit.cargoForm = CargoForm::PartialUnitLoadOnDeck;
+    const LaneDatePlan taken = planLaneDate(stackRequest(partialTop));
+    REQUIRE(taken.trucks[0].stacked.size() == 1);
+    CHECK(taken.trucks[0].stacked[0].unitId == "A10");
+}
+
+TEST_CASE("UT-63-36 PROPOSED: a unit wider or longer than the unit below it is not stacked on it") {
+    vector<PlanUnit> units = stackableUnits("A", 10);
+    units.push_back(unitOf("WIDE", ServiceClass::MustGo, 21000, "G1", "B1", 4800, 4100));
+    units.back().unit.cri = 9;
+    const LaneDatePlan plan = planLaneDate(stackRequest(units));
+    CHECK(plan.trucks[0].stacked.empty());
+    CHECK(plan.unplaced == vector<size_t>{10});
+}
+
+TEST_CASE("UT-63-37 PROPOSED: a unit that may not turn never stands on a turned unit, and its position may not turn") {
+    // Twelve turning units fill UFX-7D's floor only all turned (two rows of six); a thirteenth that
+    // may turn stands on one of them, one that may not finds no position.
+    vector<PlanUnit> units = stackableUnits("A", 13);
+    for (PlanUnit& unit : units) unit.rotationAllowed = true;
+    const LaneDatePlan turning = planLaneDate(stackRequest(units));
+    CHECK(turning.trucks[0].floor.witness.size() == 12);
+    CHECK(turning.trucks[0].stacked.size() == 1);
+    units[12].rotationAllowed = false;
+    const LaneDatePlan fixed = planLaneDate(stackRequest(units));
+    CHECK(fixed.trucks[0].stacked.empty());
+    CHECK(fixed.unplaced == vector<size_t>{12});
+
+    // A position whose top may not turn is offered to the floor as one that may not turn.
+    const LaneDateRequest request = stackRequest(units);
+    PlannedTruck truck{request.slots[0], {0, 12}, Hundredths(42000), 200, {}, FullnessLabel::NotFullNoGoodsLeft, {{"A12", "A00", 2}}};
+    const vector<FloorItem> items = floorItemsOfTruck(request, truck);
+    REQUIRE(items.size() == 1);
+    CHECK(items[0].unitId == "A00");
+    CHECK_FALSE(items[0].rotationAllowed);
+}
+
+TEST_CASE("UT-63-38 PROPOSED: a maximum stack depth caps units per position") {
+    vector<PlanUnit> units = stackableUnits("A", 21);
+    for (PlanUnit& unit : units) unit.unit.height = Hundredths(3000);  // three make 90 in
+    LaneDateRequest request = stackRequest(units);
+    CHECK(planLaneDate(request).trucks[0].stacked.size() == 11);
+    request.stacking.maxDepth = 2;
+    const LaneDatePlan capped = planLaneDate(request);
+    CHECK(capped.trucks[0].stacked.size() == 10);
+    for (const StackedUnit& unit : capped.trucks[0].stacked) CHECK(unit.level == 2);
+}
+
+TEST_CASE("UT-63-39 PROPOSED: a committed candidate carries its stacks, and T3 gets each unit's level and position") {
+    PlannedSlot slot = cappedSlot("L1", 0, 100);
+    slot.profile.payload = Hundredths(10000000);
+    slot.capabilityFingerprint = capabilityFingerprint(slot.profile);
+    RunInputs inputs{{}, {slot}, "synthetic"};
+    for (int index = 0; index < 12; ++index) {
+        inputs.sources.push_back(sourceOf("S" + to_string(10 + index), "L1", "10", 0, 0));
+        inputs.sources.back().model.cri = 9;
+    }
+    RunConfig config = m6Fixtures::config7D();
+    config.stacking = stackingOn();
+    const RunResult result = runOf(inputs, config);
+    const LaneDateOutcome* outcome = outcomeOf(result, "L1", 0);
+    REQUIRE(outcome != nullptr);
+    REQUIRE(outcome->candidates.size() == 1);
+    const CandidateContent& content = result.store.find(outcome->candidates[0])->content();
+    CHECK(content.handlingUnits.size() == 12);
+    CHECK(content.witness.size() == 10);
+    REQUIRE(content.stacked.size() == 2);
+    const auto projected = projectForT3(result.store, outcome->candidates[0]);
+    REQUIRE(projected.json);
+    CHECK_FALSE(validateT3Projection(*projected.json));
+    const nlohmann::json root = nlohmann::json::parse(*projected.json);
+    map<string, nlohmann::json> byId;
+    for (const auto& unit : root.at("handling_units")) byId[unit.at("hu_id").get<string>()] = unit;
+    for (const StackedUnit& stacked : content.stacked) {
+        const auto& top = byId.at(stacked.unitId);
+        const auto& base = byId.at(stacked.baseUnitId);
+        CHECK(top.at("stack_level") == 2);
+        CHECK(top.at("stacked_on") == stacked.baseUnitId);
+        CHECK(base.at("stack_level") == 1);
+        CHECK(base.at("stacked_on").is_null());
+        CHECK(top.at("advisory_position").at("x_hundredths_in") == base.at("advisory_position").at("x_hundredths_in"));
+        CHECK(top.at("advisory_position").at("y_hundredths_in") == base.at("advisory_position").at("y_hundredths_in"));
+    }
 }
 
 }  // TEST_SUITE

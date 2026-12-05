@@ -55,6 +55,7 @@ struct RunConfig {
     BindingMeasure binding = BindingMeasure::Cube;
     SegregationRules segregation;
     FloorConfig floor;
+    StackingConfig stacking;  // off unless the params enable it
     // Test seam: runs after a lane-date has planned and before it commits, to inject a competing hold.
     std::function<void(const LaneDate&, RunLedger&)> beforeCommitForTest;
     // Test seam: true makes the commit of that lane-date's attempt fail after its trucks are

@@ -34,6 +34,8 @@ struct UnitLoadModel {
     std::string requestedForm = "STANDARD";  // a configured form; HAND_STACKED and the like are refused
     int cri = 0;
     bool rotationAllowed = false;
+    Hundredths ownWeightAbove{0};                // (layers - 1) x cases per layer x case weight, M2's rule
+    std::optional<Hundredths> maxWeightAbove{};  // UL_Max_Weight_Above, when the master gives it
 };
 
 struct HandlingUnitSource {

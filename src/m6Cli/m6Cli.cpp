@@ -8,13 +8,17 @@
 #include "m6MachineJson.hpp"
 #include "m6T3Projection.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <optional>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -154,6 +158,51 @@ private:
     fs::path stage_;
 };
 
+// Checks the stacks of a candidate from its records alone: each stacked unit names a floor unit
+// of the witness, levels run 2, 3, ... per position without a gap, each unit's footprint lies
+// within the one below it, and each position's total height is strictly below the inside height.
+// Returns the floor items the witness must cover: one per position, turning only when every unit
+// of the position may.
+optional<vector<ValidatorItem>> checkedPositions(const CandidateContent& content, Hundredths insideHeight) {
+    map<string, const HandlingUnitRecord*> units;
+    for (const auto& unit : content.handlingUnits) {
+        if (!units.emplace(unit.huId, &unit).second) return nullopt;
+    }
+    map<string, vector<const HandlingUnitRecord*>> positions;  // floor unit -> units bottom first
+    set<string> onTop;
+    for (const StackedUnit& stacked : content.stacked) {
+        if (!onTop.insert(stacked.unitId).second || units.count(stacked.unitId) == 0) return nullopt;
+    }
+    for (const auto& [id, unit] : units) {
+        if (onTop.count(id) == 0) positions[id].push_back(unit);
+    }
+    vector<StackedUnit> byLevel = content.stacked;
+    sort(byLevel.begin(), byLevel.end(), [](const StackedUnit& a, const StackedUnit& b) {
+        return a.baseUnitId != b.baseUnitId ? a.baseUnitId < b.baseUnitId : a.level < b.level;
+    });
+    for (const StackedUnit& stacked : byLevel) {
+        const auto position = positions.find(stacked.baseUnitId);
+        if (position == positions.end() || stacked.level != static_cast<int64_t>(position->second.size()) + 1) return nullopt;
+        position->second.push_back(units.at(stacked.unitId));
+    }
+    vector<ValidatorItem> items;
+    for (const auto& [id, stack] : positions) {
+        int64_t height = 0;
+        bool turns = true;
+        for (size_t level = 0; level < stack.size(); ++level) {
+            const HandlingUnitRecord& unit = *stack[level];
+            if (level > 0 && (stack[level - 1]->footprintLength < unit.footprintLength || stack[level - 1]->footprintWidth < unit.footprintWidth)) {
+                return nullopt;
+            }
+            height += unit.height.count();
+            turns = turns && unit.rotationAllowed;
+        }
+        if (stack.size() > 1 && height >= insideHeight.count()) return nullopt;
+        items.push_back({id, stack.front()->footprintLength, stack.front()->footprintWidth, turns});
+    }
+    return items;
+}
+
 CanonicalValue t3File(const LegacyRun& run) {
     map<string, const TrailerProfile*> profiles;
     for (const PlannedSlot& slot : run.inputs.slots) profiles.emplace(slot.slot.slotId, &slot.profile);
@@ -163,10 +212,9 @@ CanonicalValue t3File(const LegacyRun& run) {
     for (const CandidateKey& key : run.run.store.liveKeys()) {
         const auto& content = run.run.store.find(key)->content();
         const TrailerProfile& profile = *profiles.at(content.slot.slotId);
-        ValidatorRequest request{{}, profile.usableLength, profile.usableWidth};
-        for (const auto& unit : content.handlingUnits) {
-            request.items.push_back({unit.huId, unit.footprintLength, unit.footprintWidth, unit.rotationAllowed});
-        }
+        const optional<vector<ValidatorItem>> positions = checkedPositions(content, profile.insideHeight);
+        if (!positions) throw Refusal(Exit::Run, MessageCode::E_INPUT_CONFLICT, "stack check rejected candidate " + key.candidateId);
+        const ValidatorRequest request{*positions, profile.usableLength, profile.usableWidth};
         if (!validateWitness(request, content.witness).accepted) {
             throw Refusal(Exit::Run, MessageCode::E_INPUT_CONFLICT, "layout validator rejected candidate " + key.candidateId);
         }
@@ -304,6 +352,7 @@ void runCommand(const Options& options, const string& command) {
                          .set("floor_row_sequences", CanonicalValue::integer(budget.rowSequences))
                          .set("floor_templates", CanonicalValue::integer(budget.templates))
                          .set("floor_general_search_enabled", CanonicalValue::boolean(config.floor.stagesEnabled[3]))
+                         .set("stacking_enabled", CanonicalValue::boolean(config.stacking.enabled))
                          .set("params_sha256", CanonicalValue::string(sha256Hex(files.params.bytes)))
                          .set("trailer_override", CanonicalValue::string(options.trailer)));
         bundle.write("evidence-manifest.json", jsonText(manifest));

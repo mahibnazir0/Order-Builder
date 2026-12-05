@@ -106,8 +106,13 @@ CanonicalValue candidatesValue(const RunResult& run) {
                 witness.push(CanonicalValue::orderedArray({CanonicalValue::string(placement.unitId), CanonicalValue::integer(placement.x.count()),
                                                            CanonicalValue::integer(placement.y.count()), CanonicalValue::boolean(placement.rotated)}));
             }
+            CanonicalValue stacked = CanonicalValue::sortedArray();
+            for (const StackedUnit& unit : content.stacked) {
+                stacked.push(CanonicalValue::orderedArray({CanonicalValue::string(unit.unitId), CanonicalValue::string(unit.baseUnitId),
+                                                           CanonicalValue::integer(unit.level)}));
+            }
             const CandidateStatuses& statuses = record.statuses();
-            candidates.push(CanonicalValue::object()
+            CanonicalValue candidate = CanonicalValue::object()
                                 .set("candidate_id", CanonicalValue::string(key.candidateId))
                                 .set("candidate_revision", CanonicalValue::integer(key.revision))
                                 .set("lane_id", CanonicalValue::string(content.laneId))
@@ -125,7 +130,10 @@ CanonicalValue candidatesValue(const RunResult& run) {
                                                    .set("publication", CanonicalValue::string(statuses.publication == PublicationStatus::Published
                                                                                                   ? "PUBLISHED" : "NOT_PUBLISHED"))
                                                    .set("host_commitment", CanonicalValue::string("NOT_REPORTED"))
-                                                   .set("stale", CanonicalValue::boolean(statuses.stale))));
+                                                   .set("stale", CanonicalValue::boolean(statuses.stale)));
+            // Present only on a candidate with stacks, so a run without them writes what it did before.
+            if (!content.stacked.empty()) candidate.set("stacked", std::move(stacked));
+            candidates.push(std::move(candidate));
         }
     }
     return candidates;

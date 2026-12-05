@@ -32,6 +32,8 @@ UnitLoadModel modelOf(const ConvertedLine& line, const LegacyRunSettings& settin
     model.height = known.height;
     model.cri = known.cri;
     model.rotationAllowed = known.rotationAllowed;
+    model.ownWeightAbove = known.ownWeightAbove;
+    model.maxWeightAbove = known.maxWeightAbove;
     return model;
 }
 

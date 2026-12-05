@@ -17,7 +17,7 @@
 
 namespace ob::m6 {
 
-inline constexpr const char* t3ProjectionSchemaVersion = "M6-T3-PROJECTION-STUB-0.1";
+inline constexpr const char* t3ProjectionSchemaVersion = "M6-T3-PROJECTION-STUB-0.2";
 
 struct T3Projection {
     std::optional<std::string> json;    // canonical JSON; empty when refused

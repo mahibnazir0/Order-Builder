@@ -88,6 +88,15 @@ struct Legality {
     bool segregationOk;
 };
 
+// A unit standing on another unit instead of on the floor. The floor witness names only the unit
+// at the bottom of each position (level 1); a stacked unit takes that position, in the same
+// orientation, at `level` (2 directly on the floor unit, 3 above that).
+struct StackedUnit {
+    std::string unitId;
+    std::string baseUnitId;  // the floor unit of the position
+    std::int64_t level;
+};
+
 struct CandidateContent {
     std::string laneId;
     CalendarDate departureDate;
@@ -97,7 +106,8 @@ struct CandidateContent {
     std::vector<HandlingUnitRecord> handlingUnits;
     Legality legality;
     std::string geometryProofId;
-    std::vector<Placement> witness;
+    std::vector<Placement> witness;  // floor units only
+    std::vector<StackedUnit> stacked;  // every other unit, by position and level
 };
 
 enum class T3Status { Pending, Accepted, Rejected };

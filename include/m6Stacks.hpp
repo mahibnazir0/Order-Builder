@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -29,6 +30,8 @@ struct StackUnit {
     bool rotationAllowed;
     bool needsRotationInStack = false;
     std::string segregationKey;        // planner and origin, for do-not-mix pairs
+    // The most this unit load may carry above it (product master UL_Max_Weight_Above), when given.
+    std::optional<Hundredths> maxWeightAbove = std::nullopt;
 };
 
 struct StackRules {
@@ -38,7 +41,7 @@ struct StackRules {
     std::set<std::pair<std::string, std::string>> doNotMix;  // segregation keys that never share a stack
 };
 
-enum class StackRefusal { None, AboveHeight, HeightAtLimit, CriExceeded, BlankCri, DoNotMix, OrientationNotAllowed };
+enum class StackRefusal { None, AboveHeight, HeightAtLimit, CriExceeded, BlankCri, DoNotMix, OrientationNotAllowed, UnitLimitExceeded };
 
 struct StackCheck {
     bool admissible;

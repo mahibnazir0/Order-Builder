@@ -78,7 +78,7 @@ private:
 
     LaneDateRequest buildRequest(const LaneDate& laneDate, vector<Message>& availability) const {
         const auto& [lane, departure] = laneDate;
-        LaneDateRequest request{lane, departure, {}, config_.binding, {}, config_.segregation, config_.floor};
+        LaneDateRequest request{lane, departure, {}, config_.binding, {}, config_.segregation, config_.floor, config_.stacking};
         for (const PlannedSlot& slot : inputs_.slots) {
             if (slot.slot.laneId == lane && slot.slot.date == departure) request.slots.push_back(slot);
         }
@@ -120,7 +120,8 @@ private:
                 const optional<int64_t> unitLoads = unit.cargoForm == CargoForm::NeedsMapping
                                                         ? optional<int64_t>(0)
                                                         : ceilHundredthsOfRatio(unit.constituents.front().quantity, source.model.casesPerUnitLoad);
-                PlanUnit planUnit{unit, source.group, source.rotationAllowed, unitLoads.value_or(0)};
+                PlanUnit planUnit{unit, source.group, source.rotationAllowed, unitLoads.value_or(0), source.model.ownWeightAbove,
+                                  source.model.maxWeightAbove};
                 (serviceClass == ServiceClass::MustGo ? required : filler).push_back(std::move(planUnit));
             }
         }
@@ -214,13 +215,10 @@ private:
                                      {},
                                      {true, truck.floor.verdict, true, true},
                                      "",
-                                     truck.floor.witness};
-            vector<FloorItem> items;
-            for (const size_t index : truck.unitIndices) {
-                const PlanUnit& unit = planned.request.units[index];
-                content.handlingUnits.push_back(unit.unit);
-                items.push_back({unit.unit.huId, unit.unit.footprintLength, unit.unit.footprintWidth, unit.rotationAllowed, true});
-            }
+                                     truck.floor.witness,
+                                     truck.stacked};
+            for (const size_t index : truck.unitIndices) content.handlingUnits.push_back(planned.request.units[index].unit);
+            const vector<FloorItem> items = floorItemsOfTruck(planned.request, truck);
             content.geometryProofId = buildProofRecord(items, truck.slot.profile, config_.floor, truck.floor).proofId;
             const Parsed<CandidateKey> key = result_.store.create(std::move(content));
             if (key.ok()) {

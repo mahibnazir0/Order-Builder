@@ -47,7 +47,8 @@ const vector<FieldRule> unitRules = {{"hu_id", Kind::Text},
                                      {"cri", Kind::Integer},
                                      {"pallet_id", Kind::Text},
                                      {"allowed_orientations", Kind::Array},
-                                     {"advisory_position", Kind::Object}};
+                                     {"advisory_position", Kind::Object},
+                                     {"stack_level", Kind::Integer}};
 const vector<FieldRule> constituentRules = {{"source_row_id", Kind::Text}, {"native_uom", Kind::Text}, {"qty_native", Kind::Text}};
 const vector<FieldRule> positionRules = {{"x_hundredths_in", Kind::Integer}, {"y_hundredths_in", Kind::Integer},
                                          {"x_extent_hundredths_in", Kind::Integer}, {"y_extent_hundredths_in", Kind::Integer},
@@ -91,6 +92,8 @@ T3Projection projectForT3(const CandidateStore& store, const CandidateKey& key) 
     const CandidateContent& content = store.find(key)->content();
     map<string, const Placement*> positions;
     for (const Placement& placement : content.witness) positions[placement.unitId] = &placement;
+    map<string, const StackedUnit*> stackedOf;
+    for (const StackedUnit& stacked : content.stacked) stackedOf[stacked.unitId] = &stacked;
 
     CanonicalValue units = CanonicalValue::sortedArray();
     for (const HandlingUnitRecord& unit : content.handlingUnits) {
@@ -104,15 +107,22 @@ T3Projection projectForT3(const CandidateStore& store, const CandidateKey& key) 
         }
         CanonicalValue orientations = CanonicalValue::orderedArray({CanonicalValue::string("AS_GIVEN")});
         if (unit.rotationAllowed) orientations.push(CanonicalValue::string("QUARTER_TURN"));
-        const auto found = positions.find(unit.huId);
+        // A stacked unit takes its floor unit's corner and turn, with its own footprint.
+        const auto onTop = stackedOf.find(unit.huId);
+        const string floorUnit = onTop == stackedOf.end() ? unit.huId : onTop->second->baseUnitId;
+        const int64_t level = onTop == stackedOf.end() ? 1 : onTop->second->level;
+        const auto found = positions.find(floorUnit);
         CanonicalValue position = CanonicalValue::null();
         if (found != positions.end()) {
+            const bool turned = found->second->rotated;
+            const Hundredths xExtent = onTop == stackedOf.end() ? found->second->xExtent : (turned ? unit.footprintWidth : unit.footprintLength);
+            const Hundredths yExtent = onTop == stackedOf.end() ? found->second->yExtent : (turned ? unit.footprintLength : unit.footprintWidth);
             position = CanonicalValue::object()
                            .set("x_hundredths_in", integerOf(found->second->x))
                            .set("y_hundredths_in", integerOf(found->second->y))
-                           .set("x_extent_hundredths_in", integerOf(found->second->xExtent))
-                           .set("y_extent_hundredths_in", integerOf(found->second->yExtent))
-                           .set("rotated", CanonicalValue::boolean(found->second->rotated));
+                           .set("x_extent_hundredths_in", integerOf(xExtent))
+                           .set("y_extent_hundredths_in", integerOf(yExtent))
+                           .set("rotated", CanonicalValue::boolean(turned));
         }
         units.push(CanonicalValue::object()
                        .set("hu_id", CanonicalValue::string(unit.huId))
@@ -127,7 +137,9 @@ T3Projection projectForT3(const CandidateStore& store, const CandidateKey& key) 
                        .set("cri", CanonicalValue::integer(unit.cri))
                        .set("pallet_id", CanonicalValue::string(unit.palletId))
                        .set("allowed_orientations", std::move(orientations))
-                       .set("advisory_position", std::move(position)));
+                       .set("advisory_position", std::move(position))
+                       .set("stack_level", CanonicalValue::integer(level))
+                       .set("stacked_on", onTop == stackedOf.end() ? CanonicalValue::null() : CanonicalValue::string(floorUnit)));
     }
     const CanonicalValue projection =
         CanonicalValue::object()

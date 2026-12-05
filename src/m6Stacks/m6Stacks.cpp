@@ -38,6 +38,12 @@ StackCheck checkStack(const vector<StackUnit>& bottomFirst, const StackRules& ru
         const StackUnit& base = bottomFirst[lower];
         optional<Hundredths> above = base.ownWeightAbove;
         for (size_t upper = lower + 1; upper < bottomFirst.size() && above; ++upper) above = checkedSum(*above, bottomFirst[upper].unit.gross);
+        // The unit load's own limit, when the master gives one, counts only the units above it.
+        if (base.maxWeightAbove) {
+            optional<Hundredths> load = Hundredths(0);
+            for (size_t upper = lower + 1; upper < bottomFirst.size() && load; ++upper) load = checkedSum(*load, bottomFirst[upper].unit.gross);
+            if (!load || !fitsWithin(*load, *base.maxWeightAbove)) return refuse(StackRefusal::UnitLimitExceeded);
+        }
         if (base.cri == 0) {
             if (!rules.blankCriIsStackable) return refuse(StackRefusal::BlankCri);
             continue;

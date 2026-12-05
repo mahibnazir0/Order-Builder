@@ -20,18 +20,26 @@ bool isRequired(const PlanUnit& unit) {
     return !unit.unit.constituents.empty() && unit.unit.constituents.front().serviceClass == ServiceClass::MustGo;
 }
 
-vector<FloorItem> floorItemsOf(const LaneDateRequest& request, const vector<size_t>& indices) {
+// One floor item per position, its bottom unit; the position may turn only when all its units may.
+vector<FloorItem> floorItemsOf(const LaneDateRequest& request, const vector<vector<size_t>>& positions) {
     vector<FloorItem> items;
-    for (const size_t index : indices) {
-        const PlanUnit& unit = request.units[index];
-        items.push_back({unit.unit.huId, unit.unit.footprintLength, unit.unit.footprintWidth, unit.rotationAllowed,
+    for (const vector<size_t>& stack : positions) {
+        const PlanUnit& unit = request.units[stack.front()];
+        bool turns = true;
+        for (const size_t index : stack) turns = turns && request.units[index].rotationAllowed;
+        items.push_back({unit.unit.huId, unit.unit.footprintLength, unit.unit.footprintWidth, turns,
                          unit.unit.cargoForm != CargoForm::NeedsMapping});
     }
     return items;
 }
 
+StackUnit stackUnitOf(const PlanUnit& unit) {
+    return StackUnit{unit.unit, unit.unit.cri, unit.ownWeightAbove, unit.rotationAllowed, false, "", unit.maxWeightAbove};
+}
+
 struct TruckState {
-    vector<size_t> units;
+    vector<size_t> units;                 // every unit, in the order added
+    vector<vector<size_t>> positions;     // floor positions, each bottom first
     vector<SegregationGroup> groups;
     int64_t gross = 0;
     int64_t unitLoads = 0;
@@ -61,8 +69,15 @@ public:
                 continue;
             }
             if (truck.mixed) ++mixedTrucks_;
+            vector<StackedUnit> stacked;
+            for (const vector<size_t>& stack : truck.positions) {
+                for (size_t level = 1; level < stack.size(); ++level) {
+                    stacked.push_back({request_.units[stack[level]].unit.huId, request_.units[stack.front()].unit.huId,
+                                       static_cast<int64_t>(level + 1)});
+                }
+            }
             plan_.trucks.push_back(PlannedTruck{slot, truck.units, Hundredths(truck.gross), truck.unitLoads, truck.floor,
-                                                fullnessOf(placed, lastRefusal)});
+                                                fullnessOf(placed, lastRefusal), std::move(stacked)});
             raiseFullnessMessage(plan_.trucks.back());
             ruleBlockedBuildings_.clear();
         }
@@ -103,26 +118,74 @@ private:
             return Refusal::ProvenNoFit;
         }
 
-        vector<size_t> trial = truck.units;
-        trial.push_back(index);
+        vector<vector<size_t>> trial = truck.positions;
+        trial.push_back({index});
         const Parsed<FloorResult> floor =
             checkFloor(floorItemsOf(request_, trial), slot.profile.usableLength, slot.profile.usableWidth, request_.floor);
+        if (floor.ok()) timeLimitHit_ = timeLimitHit_ || !floor.value->replayComparable;
+        if (floor.ok() && floor.value->verdict == FloorVerdict::Fits) {
+            truck.positions = std::move(trial);
+            truck.floor = *floor.value;
+            join(truck, index, *gross, *unitLoads);
+            return Refusal::None;
+        }
+        // No new floor position: the unit may still stand on one the truck already has.
+        if (const optional<size_t> position = stackPosition(slot, truck, index)) {
+            truck.positions[*position].push_back(index);
+            join(truck, index, *gross, *unitLoads);
+            return Refusal::None;
+        }
         if (!floor.ok()) return Refusal::Undecided;
-        timeLimitHit_ = timeLimitHit_ || !floor.value->replayComparable;
-        if (floor.value->verdict == FloorVerdict::DoesNotFit) return Refusal::ProvenNoFit;
-        if (floor.value->verdict != FloorVerdict::Fits) return Refusal::Undecided;
+        return floor.value->verdict == FloorVerdict::DoesNotFit ? Refusal::ProvenNoFit : Refusal::Undecided;
+    }
 
+    void join(TruckState& truck, size_t index, int64_t gross, int64_t unitLoads) {
+        const PlanUnit& unit = request_.units[index];
         bool newGroup = true;
         for (const SegregationGroup& group : truck.groups) newGroup = newGroup && group.groupId != unit.group.groupId;
         if (newGroup) {
             for (const SegregationGroup& group : truck.groups) truck.mixed = truck.mixed || group.building != unit.group.building;
             truck.groups.push_back(unit.group);
         }
-        truck.units = std::move(trial);
-        truck.gross = *gross;
-        truck.unitLoads = *unitLoads;
-        truck.floor = *floor.value;
-        return Refusal::None;
+        truck.units.push_back(index);
+        truck.gross = gross;
+        truck.unitLoads = unitLoads;
+    }
+
+    // The position this unit can stand on top of, if any: the one left with the least headroom,
+    // then the earliest. The floor does not change, so its witness stays valid.
+    optional<size_t> stackPosition(const PlannedSlot& slot, const TruckState& truck, size_t index) const {
+        const StackingConfig& stacking = request_.stacking;
+        if (!stacking.enabled) return nullopt;
+        const PlanUnit& unit = request_.units[index];
+        const StackRules rules{slot.profile.insideHeight, stacking.criSafeLimit, stacking.blankCriIsStackable, {}};
+        optional<size_t> best;
+        Hundredths bestHeight(0);
+        for (size_t position = 0; position < truck.positions.size(); ++position) {
+            const vector<size_t>& stack = truck.positions[position];
+            if (stacking.maxDepth && stack.size() >= *stacking.maxDepth) continue;
+            const PlanUnit& below = request_.units[stack.back()];
+            if (below.unit.cargoForm != CargoForm::WholeUnitLoad) continue;  // a partial unit load never carries
+            if (unit.unit.footprintLength > below.unit.footprintLength || unit.unit.footprintWidth > below.unit.footprintWidth) continue;
+            if (!unit.rotationAllowed && placedTurned(truck, request_.units[stack.front()].unit.huId)) continue;
+            vector<StackUnit> bottomFirst;
+            for (const size_t member : stack) bottomFirst.push_back(stackUnitOf(request_.units[member]));
+            bottomFirst.push_back(stackUnitOf(unit));
+            const StackCheck check = checkStack(bottomFirst, rules);
+            if (!check.admissible) continue;
+            if (!best || bestHeight < check.height) {
+                best = position;
+                bestHeight = check.height;
+            }
+        }
+        return best;
+    }
+
+    static bool placedTurned(const TruckState& truck, const string& unitId) {
+        for (const Placement& placement : truck.floor.witness) {
+            if (placement.unitId == unitId) return placement.rotated;
+        }
+        return false;
     }
 
     // Judged over the units this truck's slot could have taken (filler only when filler is planned).
@@ -174,6 +237,23 @@ private:
 }  // namespace
 
 LaneDatePlan planLaneDate(const LaneDateRequest& request) { return Planner(request, true).run(); }
+
+vector<FloorItem> floorItemsOfTruck(const LaneDateRequest& request, const PlannedTruck& truck) {
+    map<string, size_t> indexOf;
+    for (const size_t index : truck.unitIndices) indexOf.emplace(request.units[index].unit.huId, index);
+    set<string> onTop;
+    for (const StackedUnit& unit : truck.stacked) onTop.insert(unit.unitId);
+    vector<vector<size_t>> positions;
+    map<string, size_t> positionOf;
+    for (const size_t index : truck.unitIndices) {
+        const string& id = request.units[index].unit.huId;
+        if (onTop.count(id) > 0) continue;
+        positionOf.emplace(id, positions.size());
+        positions.push_back({index});
+    }
+    for (const StackedUnit& unit : truck.stacked) positions[positionOf.at(unit.baseUnitId)].push_back(indexOf.at(unit.unitId));
+    return floorItemsOf(request, positions);
+}
 
 PlanChoiceKey planKey(const LaneDateRequest& request, const LaneDatePlan& plan) {
     PlanChoiceKey key;

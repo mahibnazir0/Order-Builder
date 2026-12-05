@@ -7,6 +7,7 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -198,8 +199,15 @@ void readMeasures(const CliInputs& input, bool rotation, bool includeDeckHeight,
         const auto effective = effectiveFootprint({key.first, *layer, pallet, rotation});
         if (!effective.ok()) continue;
         const int cri = integer<int>(products.at("strength")).value_or(0);
+        // M2's weight on a unit load's own bottom layer: (layers - 1) x cases per layer x case
+        // weight. Without cases per layer the unit cannot be shown to carry anything.
+        const auto casesLayer = integer<int64_t>(products.at("cases_layer"));
+        const auto upperCases = casesLayer && *casesLayer > 0 ? checkedMultiply(*layerCount - 1, *casesLayer) : nullopt;
+        const auto ownAbove = upperCases ? checkedMultiply(*upperCases, caseWeight->count()) : nullopt;
+        const optional<Hundredths> maxAbove = measure(products.at("ul_max_weight_above"), RoundingRule::TowardCapacity);
         settings.measures.emplace(key, UnitLoadMeasures{*caseWeight, tare, effective.value->footprint.length,
-                                                        effective.value->footprint.width, Hundredths(*height), cri, rotation});
+                                                        effective.value->footprint.width, Hundredths(*height), cri, rotation,
+                                                        Hundredths(ownAbove.value_or(numeric_limits<int64_t>::max() / 4)), maxAbove});
     }
 }
 
@@ -298,6 +306,41 @@ LegacyRunSettings cliLegacySettings(const CliInputs& inputs, RunConfig& run) {
     run.floor.budget.searchNodes = budgetValue(m6Floor, "searchNodes",
                                              budgetValue(floor, "searchStateLimit", run.floor.budget.searchNodes));
     run.floor.stagesEnabled[3] = m6Floor.value("generalSearch", true);
+    // Stacking (MOD-32) is off unless m6.stacking.enabled is true; it then reads M2's own keys
+    // from the same params file: the CRI safe limits, the blank-CRI ruling and the trailer's
+    // maxStackDepth.
+    const json m6Stacking = params.value("m6", json::object()).value("stacking", json::object());
+    run.stacking = {};
+    if (m6Stacking.contains("enabled")) {
+        if (!m6Stacking.at("enabled").is_boolean()) throw invalid_argument("m6.stacking.enabled must be a boolean");
+        run.stacking.enabled = m6Stacking.at("enabled").get<bool>();
+    }
+    if (run.stacking.enabled) {
+        if (!params.contains("criSafeLimitLb") || !params.at("criSafeLimitLb").is_array() || params.at("criSafeLimitLb").size() != 10) {
+            throw invalid_argument("stacking needs criSafeLimitLb, an array of 10 values");
+        }
+        for (const auto& limit : params.at("criSafeLimitLb")) {
+            const auto amount = measure(numericText(limit), RoundingRule::TowardCapacity);
+            if (!amount || amount->count() < 0) throw invalid_argument("criSafeLimitLb values must be nonnegative decimals");
+            run.stacking.criSafeLimit.push_back(*amount);
+        }
+        if (params.contains("blankCriIsStackable")) {
+            if (!params.at("blankCriIsStackable").is_boolean()) throw invalid_argument("blankCriIsStackable must be a boolean");
+            run.stacking.blankCriIsStackable = params.at("blankCriIsStackable").get<bool>();
+        }
+        // M2's stack depth: the maxStackDepth of the params trailer M2 would use (the requested
+        // one, else the longest), as stackBuilder reads it; null leaves only the height to limit.
+        const json* chosen = nullptr;
+        for (const auto& entry : params.value("trailers", json::array())) {
+            if (!inputs.trailer.empty() && entry.value("trailerCode", string()) != inputs.trailer) continue;
+            if (!chosen || capability(entry.at("interiorLengthIn")) > capability(chosen->at("interiorLengthIn"))) chosen = &entry;
+        }
+        if (chosen && chosen->contains("maxStackDepth") && !chosen->at("maxStackDepth").is_null()) {
+            const auto& depth = chosen->at("maxStackDepth");
+            if (!depth.is_number_integer() || depth.get<long long>() < 1) throw invalid_argument("maxStackDepth must be a positive integer or null");
+            run.stacking.maxDepth = static_cast<size_t>(depth.get<long long>());
+        }
+    }
     // The same key, values and default as M2's params loader, which M5 reads it through.
     if (params.contains("doNotMixReading")) {
         const string reading = ob::readString(params.at("doNotMixReading"), "doNotMixReading");
