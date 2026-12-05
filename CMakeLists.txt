@@ -1,4 +1,34 @@
 cmake_minimum_required(VERSION 3.16)
+
+# Compile the M6 build identity into the executable, even when the source is unchanged.
+if(DEFINED OB_M6_IDENTITY_HEADER)
+  set(commit "unknown")
+  set(clean false)
+  if(OB_M6_GIT_EXECUTABLE)
+    # MSBuild can drop empty environment values from an inherited Git config array.
+    # Build identity only needs the repository's own Git configuration.
+    unset(ENV{GIT_CONFIG_COUNT})
+    execute_process(COMMAND "${OB_M6_GIT_EXECUTABLE}" -C "${SOURCE_DIR}" rev-parse --verify HEAD
+                    RESULT_VARIABLE git_result OUTPUT_VARIABLE head OUTPUT_STRIP_TRAILING_WHITESPACE
+                    ERROR_QUIET)
+    if(git_result STREQUAL "0")
+      set(commit "${head}")
+      execute_process(COMMAND "${OB_M6_GIT_EXECUTABLE}" -C "${SOURCE_DIR}" status --porcelain
+                      RESULT_VARIABLE git_result OUTPUT_VARIABLE changes ERROR_QUIET)
+      if(git_result STREQUAL "0" AND changes STREQUAL "")
+        set(clean true)
+      endif()
+    endif()
+  endif()
+  set(header "#pragma once\n#define OB_M6_COMMIT \"${commit}\"\n#define OB_M6_CLEAN ${clean}\n")
+  if(EXISTS "${OB_M6_IDENTITY_HEADER}")
+    file(READ "${OB_M6_IDENTITY_HEADER}" current)
+  endif()
+  if(NOT header STREQUAL current)
+    file(WRITE "${OB_M6_IDENTITY_HEADER}" "${header}")
+  endif()
+  return()
+endif()
 project(order_builder LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -262,3 +292,124 @@ set_tests_properties(m5CrossCompiler PROPERTIES DEPENDS "m5EvidenceStatus")
 add_test(NAME m5Acceptance COMMAND ob_tests "-tc=m5Acceptance*" --no-skip
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(m5Acceptance PROPERTIES DEPENDS "m5CrossCompiler")
+
+# ---------------------------------------------------------------------------
+# M6. The core and geometry libraries link nothing from ob_core, so the layout validator (slice 2)
+# can be shown to link the core alone. M6 tests run in their own executable: a shared binary would
+# let the m6 suite filter hide M6 cases from m5Core while the unfiltered ob_tests entry ran them.
+# ---------------------------------------------------------------------------
+add_library(ob_m6_core STATIC
+  src/m6Units/m6Units.cpp
+  src/m6Boundary/m6Boundary.cpp
+  src/m6Diagnostics/m6Diagnostics.cpp
+  src/m6Canonical/m6Canonical.cpp
+)
+target_include_directories(ob_m6_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+target_link_libraries(ob_m6_core PRIVATE ob_warnings)
+
+# The layout validator links the core alone (UT-44-10), so it shares no code with the solver.
+add_library(ob_m6_validator STATIC
+  src/m6LayoutValidator/m6LayoutValidator.cpp
+)
+target_link_libraries(ob_m6_validator PUBLIC ob_m6_core PRIVATE ob_warnings)
+
+add_library(ob_m6_geometry STATIC
+  src/m6Footprint/m6Footprint.cpp
+  src/m6RowEnumerator/m6RowEnumerator.cpp
+  src/m6RowOptimizer/m6RowOptimizer.cpp
+  src/m6FloorChecker/m6FloorChecker.cpp
+  src/m6ProofRecord/m6ProofRecord.cpp
+)
+target_link_libraries(ob_m6_geometry PUBLIC ob_m6_core ob_m6_validator PRIVATE ob_warnings)
+
+# Planning, ledger, candidates and outputs. Later slices add the M5 adapters here, linking ob_core.
+add_library(ob_m6 STATIC
+  src/m6RunLedger/m6RunLedger.cpp
+  src/m6Candidate/m6Candidate.cpp
+  src/m6Snapshot/m6Snapshot.cpp
+  src/m6Joins/m6Joins.cpp
+  src/m6Ctl/m6Ctl.cpp
+  src/m6Slots/m6Slots.cpp
+  src/m6Conversion/m6Conversion.cpp
+  src/m6Authorization/m6Authorization.cpp
+  src/m6SevenDayView/m6SevenDayView.cpp
+  src/m6HandlingUnits/m6HandlingUnits.cpp
+  src/m6Stacks/m6Stacks.cpp
+  src/m6Equipment/m6Equipment.cpp
+  src/m6ServiceClass/m6ServiceClass.cpp
+  src/m6Filler/m6Filler.cpp
+  src/m6Segregation/m6Segregation.cpp
+  src/m6LaneDatePlanner/m6LaneDatePlanner.cpp
+  src/m6RunOrchestrator/m6RunOrchestrator.cpp
+  src/m6LegacyRun/m6LegacyRun.cpp
+  src/m6Invalidation/m6Invalidation.cpp
+  src/m6T3Projection/m6T3Projection.cpp
+  src/m6M7Interface/m6M7Interface.cpp
+  src/m6DefaultParameter/m6DefaultParameter.cpp
+  src/m6Board/m6Board.cpp
+  src/m6LedgerReport/m6LedgerReport.cpp
+  src/m6MachineJson/m6MachineJson.cpp
+  src/m6EvidenceManifest/m6EvidenceManifest.cpp
+  src/m6ClientFeed/m6ClientFeed.cpp
+)
+target_include_directories(ob_m6 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+target_link_libraries(ob_m6 PUBLIC ob_m6_geometry ob_core PRIVATE ob_warnings)
+
+add_executable(order_builder_m6 src/m6Cli/m6Cli.cpp src/m6Cli/m6CliInputs.cpp)
+find_package(Git QUIET)
+set(OB_M6_IDENTITY_HEADER "${CMAKE_CURRENT_BINARY_DIR}/m6BuildIdentity.hpp")
+set(OB_M6_GIT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE STRING "Source directory as seen by Git")
+add_custom_target(m6BuildIdentity
+  COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${OB_M6_GIT_SOURCE_DIR}
+          -DOB_M6_GIT_EXECUTABLE=${GIT_EXECUTABLE}
+          -DOB_M6_IDENTITY_HEADER=${OB_M6_IDENTITY_HEADER} -P ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt
+  BYPRODUCTS "${OB_M6_IDENTITY_HEADER}"
+  VERBATIM)
+add_dependencies(order_builder_m6 m6BuildIdentity)
+target_include_directories(order_builder_m6 PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+target_compile_definitions(order_builder_m6 PRIVATE OB_M6_PLATFORM="${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR}"
+                                                   OB_M6_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
+                                                   OB_M6_BUILD_CONFIG="$<CONFIG>")
+target_link_libraries(order_builder_m6 PRIVATE ob_m6 ob_warnings Threads::Threads)
+
+# UT-44-10: an executable that links the validator without the geometry library builds and runs.
+add_executable(ob_m6_validator_alone tests/m6/m6ValidatorAlone.cpp)
+target_link_libraries(ob_m6_validator_alone PRIVATE ob_m6_validator ob_warnings)
+add_test(NAME m6ValidatorAlone COMMAND ob_m6_validator_alone)
+
+add_executable(ob_m6_tests
+  tests/m6/m6TestMain.cpp
+  tests/m6/testM6Units.cpp
+  tests/m6/testM6Boundary.cpp
+  tests/m6/testM6Diagnostics.cpp
+  tests/m6/testM6Footprint.cpp
+  tests/m6/testM6RowEnumerator.cpp
+  tests/m6/testM6Canonical.cpp
+  tests/m6/testM6LayoutValidator.cpp
+  tests/m6/testM6RowOptimizer.cpp
+  tests/m6/testM6FloorChecker.cpp
+  tests/m6/testM6ProofRecord.cpp
+  tests/m6/testM6RunLedger.cpp
+  tests/m6/testM6Candidate.cpp
+  tests/m6/testM6Adapters.cpp
+  tests/m6/testM6Calendar.cpp
+  tests/m6/testM6Cargo.cpp
+  tests/m6/testM6Equipment.cpp
+  tests/m6/testM6Planning.cpp
+  tests/m6/testM6Handoff.cpp
+  tests/m6/testM6Outputs.cpp
+  tests/m6/testM6ClientFeed.cpp
+  tests/m6/testM6Cli.cpp
+)
+target_include_directories(ob_m6_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+                                               ${CMAKE_CURRENT_SOURCE_DIR}/tests/m6/support
+                                               ${CMAKE_CURRENT_SOURCE_DIR}/tests/m5/support)
+target_link_libraries(ob_m6_tests PRIVATE ob_m6 ob_m6_geometry ob_m6_validator ob_m6_core ob_warnings Threads::Threads)
+add_dependencies(ob_m6_tests order_builder_m6)
+target_compile_definitions(ob_m6_tests PRIVATE OB_M6_CLI_PATH="$<TARGET_FILE:order_builder_m6>")
+add_test(NAME m6Core COMMAND ob_m6_tests -ts=m6
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME m6RealData COMMAND ob_m6_tests -ts=m6RealData --no-skip --success
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(m6RealData PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP: November customer data directory is absent")

@@ -61,5 +61,6 @@
     "canGoFill": true,
     "repair": { "maxRounds": 8, "maxMovesPerTruck": 64 },
     "penaltyPerUnusedTruck": 200
-  }
+  },
+  "m6": { "floor": { "generalSearch": false }, "stacking": { "enabled": true } }
 }

@@ -1,0 +1,7 @@
+ID,Description,Length,Width,Height,Strength,UoM,Weight,Cases_Layer,Layers_Unit_Load,Cases_Unit_Load,Pallet_ID,Pallet_Weight,Pallet_Height,Pallet_Footprint_Length,Pallet_Footprint_Width,Layer_Length,Layer_Width
+UFX-G-A,"Synthetic, quoted",13.125,9.5,8.25,6,CS,9.75,14,6,84,GMA,10,0.1,45,34,44.875,38.5
+UFX-G-A,"Synthetic, quoted",13.125,9.5,8.25,6,CS,9.75,14,12,168,TLD,1,0.1,48,40,44.875,38.5
+UFX-G-B,Synthetic,40,48,50,,DIS,2,10,10,100,PTL,,,,,,
+UFX-G-C,"Synthetic ""quoted"" name",48,40,5,5,PAL,0.333,1,1,1,PGM,25.5,5.5,48,40,48,40
+UFX-G-D,Synthetic,20.1,10.2,3.3,x,CS,1.25,10,5,0,TLD,1,0.1,48,40,,
+UFX-G-E,Synthetic short row,1,2,3
