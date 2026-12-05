@@ -395,7 +395,9 @@ TEST_CASE("UT-41-15: the 11 August footprints (CONSTRUCTED) give 328 rows on 100
         acrossWidths.push_back(length);
     }
     REQUIRE(items.size() == 22);
-    for (const auto& [floorWidth, expected] : {pair<int64_t, size_t>{10000, 328}, pair<int64_t, size_t>{9252, 244}}) {
+    for (const pair<int64_t, size_t>& widthAndCount : {pair<int64_t, size_t>{10000, 328}, pair<int64_t, size_t>{9252, 244}}) {
+        const int64_t floorWidth = widthAndCount.first;
+        const size_t expected = widthAndCount.second;
         CAPTURE(floorWidth);
         const RowList list = enumerate(items, Hundredths(floorWidth));
         CHECK(list.complete);

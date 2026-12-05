@@ -2,6 +2,7 @@
 # line-ending conversion on checkout or commit.
 tests/fixtures/tomReview/** -text
 tests/m5/data/orlib/binpack1.txt -text
+tests/m6/data/golden29dce40/** -text
 docs/m5/M5_Edge_Cases_and_Tests_v12.md -text
 docs/m5/m5DeveloperHandover.md -text
 docs/m5/m5DocumentValidation.json -text

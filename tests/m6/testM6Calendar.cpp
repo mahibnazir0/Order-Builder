@@ -317,9 +317,11 @@ TEST_CASE("UT-21-18: with missing or invalid CTL evidence every valid booking is
     REQUIRE(valid.ctlWindow);
     CHECK(valid.ctlDefect.empty());
     REQUIRE(valid.slots.size() == 6);
-    for (const auto& [rows, name] : vector<pair<vector<string>, string>>{
+    for (const pair<vector<string>, string>& ctlCase : vector<pair<vector<string>, string>>{
              {{}, "ctlMissing"},
              {{R"({"ZDATE":"2026-11-25","ZDAY":"","LEVEL_LOAD_START":7,"LEVEL_LOAD_END":6,"AUTO_O2":1})"}, "ctlInverted"}}) {
+        const vector<string>& rows = ctlCase.first;
+        const string& name = ctlCase.second;
         CAPTURE(name);
         const SlotResult defective = slotsWith(rows, name);
         CHECK_FALSE(defective.ctlWindow);
