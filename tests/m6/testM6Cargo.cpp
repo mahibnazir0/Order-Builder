@@ -56,7 +56,7 @@ StackUnit stackUnit(const string& id, int64_t height, int64_t gross = 50000, int
 }
 
 StackRules ufxStackRules() {
-    StackRules rules{insideHeight, vector<Hundredths>(11, Hundredths(150000)), false, {}};
+    StackRules rules{insideHeight, vector<Hundredths>(11, Hundredths(150000)), false, {}, false};
     rules.criSafeLimit[2] = Hundredths(40000);
     return rules;
 }
@@ -205,9 +205,30 @@ TEST_CASE("UT-31-14: the full deck tare decides the best required load at 419.99
     }
 }
 
-TEST_CASE("UT-31-12: two sources with identical remainders and consolidation" * doctest::skip() *
-          doctest::description("SKIP: blocked by engineering - source consolidation contract not agreed")) {
-    FAIL("blocked by engineering - source consolidation contract not agreed");
+TEST_CASE("UT-31-12: two sources with identical 50 CS remainders keep two partial unit loads; none is combined") {
+    TrailerProfile roomy{"P", Hundredths(100000), Hundredths(10000), Hundredths(11000), Hundredths(4500000), nullopt, {}};
+    RunInputs inputs{{}, {}, "synthetic"};
+    for (const char* id : {"P-001", "P-002"}) inputs.sources.push_back(PlanSource{id, "L1", "CS", cases("250"), friday, friday, ufxProd(), {"G", "B", "S"}, false, {}});
+    inputs.slots = {PlannedSlot{Slot{"S", "L1", friday, 0, "53F", false, 0}, roomy, capabilityFingerprint(roomy)}};
+    RunConfig config;
+    config.runId = "run-1";
+    config.snapshotFingerprint = "fp";
+    const RunResult run = std::move(*runPlan(inputs, config).value);
+    REQUIRE(run.laneDates.size() == 1);
+    REQUIRE(run.laneDates[0].candidates.size() == 1);
+    const vector<HandlingUnitRecord>& units = run.store.find(run.laneDates[0].candidates[0])->content().handlingUnits;
+    CHECK(units.size() == 6);
+    vector<string> partialSources;
+    for (const HandlingUnitRecord& unit : units) {
+        REQUIRE(unit.constituents.size() == 1);
+        if (unit.cargoForm != CargoForm::PartialUnitLoadOnDeck) continue;
+        partialSources.push_back(unit.constituents.front().sourceRowId);
+        CHECK(unit.constituents.front().quantity == cases("50"));
+        CHECK(unit.deckCount == 1);
+    }
+    sort(partialSources.begin(), partialSources.end());
+    CHECK(partialSources == vector<string>{"P-001", "P-002"});
+    for (const char* id : {"P-001", "P-002"}) CHECK(run.ledger.entry({id, "CS"})->heldTotal == cases("250"));
 }
 
 TEST_CASE("UT-31-04: the constituents sum to the source quantity exactly") {
@@ -281,9 +302,20 @@ TEST_CASE("UT-31-10: splitting a unit is E_SPLIT_NOT_SUPPORTED") {
     CHECK(requestSplit(build("200").units.front()) == MessageCode::E_SPLIT_NOT_SUPPORTED);
 }
 
-TEST_CASE("UT-31-11: the real loaded form of a remainder" * doctest::skip() *
-          doctest::description("SKIP: blocked by A3 - physical form of a remainder not confirmed")) {
-    FAIL("blocked by A3 - physical form of a remainder not confirmed");
+TEST_CASE("UT-31-11: a remainder is its own partial pallet: one deck, the full tare and the full footprint") {
+    // 250 CS at 100 per unit load: two whole unit loads and 50 CS on a deck of its own.
+    const HandlingUnitsResult result = build("250");
+    REQUIRE(result.units.size() == 3);
+    const HandlingUnitRecord& partial = result.units[2];
+    CHECK(partial.cargoForm == CargoForm::PartialUnitLoadOnDeck);
+    REQUIRE(partial.constituents.size() == 1);
+    CHECK(partial.constituents.front().quantity == cases("50"));
+    CHECK(partial.deckCount == 1);
+    CHECK(partial.tare == Hundredths(1000));
+    CHECK(partial.gross == Hundredths(50 * 200 + 1000));
+    CHECK(partial.footprintLength == result.units[0].footprintLength);
+    CHECK(partial.footprintWidth == result.units[0].footprintWidth);
+    CHECK(partial.height == result.units[0].height);
 }
 
 TEST_CASE("m6HandlingUnits: negative, zero and out-of-range inputs are refused") {
@@ -353,6 +385,23 @@ TEST_CASE("UT-32-05: a pair exactly at the inside height is E_HEIGHT_AT_LIMIT_UN
     const RebuildResult rebuilt = rebuildStacks({{stackUnit("A", 5500), stackUnit("B", 5500)}}, ufxStackRules(), 0, "L1", friday);
     REQUIRE(rebuilt.messages.size() == 1);
     CHECK(rebuilt.messages[0].code == MessageCode::E_HEIGHT_AT_LIMIT_UNRESOLVED);
+}
+
+TEST_CASE("UT-32-05: m6.stacking.allowExactInsideHeight true admits a pair exactly at the inside height, never above it") {
+    CHECK_FALSE(ufxStackRules().allowExactInsideHeight);
+    StackRules allowed = ufxStackRules();
+    allowed.allowExactInsideHeight = true;
+    const StackCheck exact = checkStack({stackUnit("A", 5500), stackUnit("B", 5500)}, allowed);
+    CHECK(exact.admissible);
+    CHECK(exact.height == insideHeight);
+    CHECK(checkStack({stackUnit("A", 5500), stackUnit("B", 5499)}, allowed).admissible);
+    const StackCheck above = checkStack({stackUnit("A", 5500), stackUnit("B", 5501)}, allowed);
+    CHECK_FALSE(above.admissible);
+    CHECK(above.refusal == StackRefusal::AboveHeight);
+    const RebuildResult rebuilt = rebuildStacks({{stackUnit("A", 5500), stackUnit("B", 5500)}}, allowed, 0, "L1", friday);
+    REQUIRE(rebuilt.positions.size() == 1);
+    CHECK(rebuilt.positions[0].size() == 2);
+    CHECK(rebuilt.messages.empty());
 }
 
 TEST_CASE("UT-32-06: an at-limit pair with a free floor position becomes two single positions") {

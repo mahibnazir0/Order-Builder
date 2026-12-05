@@ -31,7 +31,9 @@ StackCheck checkStack(const vector<StackUnit>& bottomFirst, const StackRules& ru
     }
     check.m2WouldAccept = fitsWithin(check.height, rules.insideHeight);
     if (!check.m2WouldAccept) return refuse(StackRefusal::AboveHeight);
-    if (bottomFirst.size() > 1 && !strictlyBelow(check.height, rules.insideHeight)) return refuse(StackRefusal::HeightAtLimit);
+    if (bottomFirst.size() > 1 && !rules.allowExactInsideHeight && !strictlyBelow(check.height, rules.insideHeight)) {
+        return refuse(StackRefusal::HeightAtLimit);
+    }
 
     // Each unit carries its own upper layers plus every unit above it; the M2 rule per pair.
     for (size_t lower = 0; lower + 1 < bottomFirst.size(); ++lower) {

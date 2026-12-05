@@ -306,9 +306,28 @@ TEST_CASE("UT-21-17: AUTO_O2 and the level-loading window never change the six b
     CHECK(run.value->ledger.entry({"A-001", "CS"})->unheld == m6Fixtures::cases("80"));
 }
 
-TEST_CASE("UT-21-18: missing or invalid CTL evidence and the run disposition" * doctest::skip() *
-          doctest::description("SKIP: blocked by engineering - run disposition for invalid CTL not defined")) {
-    FAIL("blocked by engineering - run disposition for invalid CTL not defined");
+TEST_CASE("UT-21-18: with missing or invalid CTL evidence every valid booking is kept and the CTL defect is recorded") {
+    const auto slotsWith = [](const vector<string>& ctlRows, const string& name) {
+        m6LegacyDay::Day day;
+        day.ctlRows = ctlRows;
+        day.bookings = {m6LegacyDay::booking("2026-11-30", "3"), m6LegacyDay::booking("2026-12-01", "2"), m6LegacyDay::booking("2026-12-03", "1")};
+        return *buildSlots(m6LegacyDay::freeze(name, day), {}).value;
+    };
+    const SlotResult valid = slotsWith({m6LegacyDay::weekdayCtl}, "ctlValid");
+    REQUIRE(valid.ctlWindow);
+    CHECK(valid.ctlDefect.empty());
+    REQUIRE(valid.slots.size() == 6);
+    for (const auto& [rows, name] : vector<pair<vector<string>, string>>{
+             {{}, "ctlMissing"},
+             {{R"({"ZDATE":"2026-11-25","ZDAY":"","LEVEL_LOAD_START":7,"LEVEL_LOAD_END":6,"AUTO_O2":1})"}, "ctlInverted"}}) {
+        CAPTURE(name);
+        const SlotResult defective = slotsWith(rows, name);
+        CHECK_FALSE(defective.ctlWindow);
+        CHECK_FALSE(defective.ctlDefect.empty());
+        REQUIRE(defective.slots.size() == valid.slots.size());
+        for (size_t index = 0; index < valid.slots.size(); ++index) CHECK(defective.slots[index].slotId == valid.slots[index].slotId);
+        for (const BookingDisposition& booking : defective.bookings) CHECK(booking.authorized);
+    }
 }
 
 TEST_CASE("UT-23-01: the seven dates run Friday to Thursday, empty days included") {

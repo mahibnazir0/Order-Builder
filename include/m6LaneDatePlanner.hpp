@@ -56,6 +56,7 @@ struct StackingConfig {
     std::vector<Hundredths> criSafeLimit;  // index = CRI, 0.01 lb
     bool blankCriIsStackable = false;
     std::optional<std::size_t> maxDepth;   // units per position, M2's trailer maxStackDepth; none: the height alone limits
+    bool allowExactInsideHeight = false;   // m6.stacking.allowExactInsideHeight
 };
 
 struct PlannedSlot {
@@ -125,6 +126,8 @@ PlanChoiceKey planKey(const LaneDateRequest& request, const LaneDatePlan& plan);
 // An exact tie in step 2 falls through to step 3, where M5's long double fill could break it
 // differently per compiler.
 bool betterPlan(const LaneDateRequest& request, const LaneDatePlan& left, const LaneDatePlan& right);
+// The same order on two keys already computed.
+bool betterKey(BindingMeasure binding, const PlanChoiceKey& left, const PlanChoiceKey& right);
 
 // The better of the plan with filler and the plan with required units only, by betterPlan.
 LaneDatePlan chooseLaneDatePlan(const LaneDateRequest& request);

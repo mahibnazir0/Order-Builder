@@ -8,6 +8,7 @@
 #include "m6HandlingUnits.hpp"
 #include "m6Ctl.hpp"
 #include "m6Fixtures.hpp"
+#include "m6GoldenReference.hpp"
 #include "m6Joins.hpp"
 #include "m6LegacyRun.hpp"
 #include "m6RunOrchestrator.hpp"
@@ -87,9 +88,15 @@ vector<set<string>> sourceRowsPerTruck(const LegacyRun& legacy) {
 
 TEST_SUITE("m6") {
 
-TEST_CASE("UT-10-01: legacy parsing matches the frozen M5 reference" * doctest::skip() *
-          doctest::description("SKIP: blocked by D3/E8 - golden reference 29dce40 comparison not yet run")) {
-    FAIL("blocked by D3/E8 - golden reference 29dce40 comparison not yet run");
+TEST_CASE("UT-10-01: legacy parsing matches the frozen M5 reference 29dce40, field for field") {
+    // parsed.txt is M5's own readers at 29dce40 on the synthetic golden inputs, dumped by m6GoldenReference.hpp.
+    const string folder = m6Golden::directory;
+    const Parsed<LegacySnapshot> snapshot =
+        freezeLegacy({folder + "/demand.json", folder + "/product.csv", folder + "/bookings.json"}, {});
+    REQUIRE_MESSAGE(snapshot.ok(), (snapshot.error ? snapshot.error->reason : ""));
+    const string golden = m6Golden::fileText("parsed.txt");
+    REQUIRE(golden.rfind("request_id #STR_PA4400_20261125154458#\n", 0) == 0);
+    CHECK(m6Golden::dumpParsed(snapshot.value->demand, snapshot.value->products, snapshot.value->placeholders) == golden);
 }
 
 TEST_CASE("UT-10-02: the run date comes from REQUEST_ID as M5 derives it") {
@@ -838,7 +845,7 @@ TEST_CASE("UT-30-12: the legacy run entry reports an assigned PalletID the produ
     CHECK(legacy.run.ledger.entries().empty());
     bool reported = false;
     for (const Message& message : legacy.messages) {
-        reported = reported || (message.code == MessageCode::X_LEGACY_ROW_EXCLUDED && message.sourceRows == vector<string>{"R3/10"} &&
+        reported = reported || (message.code == MessageCode::X_PALLET_ASSIGNMENT_UNKNOWN && message.sourceRows == vector<string>{"R3/10"} &&
                                 message.evidence.at("field") == "PalletID");
     }
     CHECK(reported);
@@ -909,9 +916,30 @@ TEST_CASE("UT-13-05: different pallet-selection settings change the fingerprint 
     CHECK(slotsA[0].slotId == slotsB[0].slotId);
 }
 
-TEST_CASE("UT-30-11: product 105553001 on an identified master revision" * doctest::skip() *
-          doctest::description("SKIP: blocked by I1 - product-master revision not identified")) {
-    FAIL("blocked by I1 - product-master revision not identified");
+TEST_CASE("UT-30-11: a product shaped like 105553001 plans its November lines on their assigned TLD") {
+    // Synthetic, not customer data: the shape of 105553001 in the November master (GMA 14 x 6 =
+    // 84 CS, TLD 14 x 12 = 168 CS) and its November order items, 168 and 336 CS, each assigned TLD.
+    Day day;
+    day.productRows = {"UFX-PROD-GT,Synthetic,13,10,8,6,CS,10,14,6,84,GMA", "UFX-PROD-GT,Synthetic,13,10,8,6,CS,10,14,12,168,TLD"};
+    day.demandRows = {strRow("R1", "UFX-PROD-GT", "2026-11-27", "168"), strRow("R2", "UFX-PROD-GT", "2026-11-27", "336")};
+    const LegacyConfig config;
+    const LegacySnapshot snapshot = freeze("shapeOf105553001", day, config);
+    const vector<ob::ProductRecord> variants = snapshot.products.products;
+    const ConvertedLine one = *convertLine(snapshot, 0, variants, config, string("TLD")).value;
+    CHECK(one.product.pallet_id == "TLD");
+    CHECK(one.explicitAssignment);
+    CHECK(one.unitLoads.wholeUnitLoads == 1);
+    CHECK(one.unitLoads.remainder.isZero());
+    const ConvertedLine two = *convertLine(snapshot, 1, variants, config, string("TLD")).value;
+    CHECK(two.product.pallet_id == "TLD");
+    CHECK(two.unitLoads.wholeUnitLoads == 2);
+    CHECK(two.unitLoads.remainder.isZero());
+    // Without the assignment M5's divisibility rule takes the smaller GMA unit load: twice as many.
+    for (size_t row = 0; row < 2; ++row) {
+        const ConvertedLine unassigned = *convertLine(snapshot, row, variants, config).value;
+        CHECK(unassigned.product.pallet_id == "GMA");
+        CHECK(unassigned.unitLoads.wholeUnitLoads == (row + 1) * 2);
+    }
 }
 
 TEST_CASE("UT-10-13 PROPOSED: directory and missing-file inputs return a typed refusal") {
@@ -1002,8 +1030,7 @@ TEST_CASE("UT-22-07: reordering valid legacy bookings and demand preserves keyed
     CHECK(cargo == selected(*second.value));
 }
 
-TEST_CASE("UT-30-12: unknown explicit pallet code at the legacy entry" * doctest::skip() *
-          doctest::description("SKIP: blocked - needs decision: Which diagnostic code should runLegacy emit for an unknown explicit PalletID under D5?")) {
+TEST_CASE("UT-30-12: an unknown explicit pallet code at the legacy entry is X_PALLET_ASSIGNMENT_UNKNOWN (D5)") {
     const auto paths = m6LegacyDay::write("unknown_assigned_pallet_run", m6LegacyDay::Day{});
     LegacyRunSettings settings;
     settings.assignedPalletIds.emplace("R1/10", "UNKNOWN");

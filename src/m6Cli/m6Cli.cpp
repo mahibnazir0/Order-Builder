@@ -35,11 +35,14 @@ const char* usage =
     "Usage: order_builder_m6 --product <csv> --demand <json> --placeholder <json>\n"
     "       --params <json> --output <new directory> [--workers N]\n"
     "       [--pallets <csv>] [--layer-sizes <csv>] [--trailer <code>]\n"
-    "       [--assigned-pallets <json>]\n"
+    "       [--assigned-pallets <json>] [--overrides <json>]\n"
     "\n"
     "The run date comes from REQUEST_ID. Bookings authorize departures.\n"
     "--assigned-pallets supplies an optional JSON object mapping source-row IDs\n"
-    "(IDPR/BNFPO) to explicit pallet IDs. Workers default to 1.\n"
+    "(IDPR/BNFPO) to explicit pallet IDs. --overrides supplies a JSON object\n"
+    "with the params file's shape that sets M6 run settings for this run only;\n"
+    "it wins over the params file, which wins over the code default.\n"
+    "Workers default to 1.\n"
     "Exit codes: 0 success, 2 arguments, 3 input, 4 configuration, 5 run, 6 output.\n";
 
 struct Refusal : runtime_error {
@@ -55,6 +58,7 @@ struct Options {
     string pallets;
     string layerSizes;
     string assigned;
+    string overrides;
     string trailer;
     string output;
     size_t workers = 1;
@@ -65,7 +69,8 @@ Options arguments(int argc, char** argv) {
     map<string, string*> paths{{"--product", &options.paths.product}, {"--demand", &options.paths.demand},
                                {"--placeholder", &options.paths.placeholder}, {"--params", &options.params},
                                {"--pallets", &options.pallets}, {"--layer-sizes", &options.layerSizes},
-                               {"--assigned-pallets", &options.assigned}, {"--trailer", &options.trailer},
+                               {"--assigned-pallets", &options.assigned}, {"--overrides", &options.overrides},
+                               {"--trailer", &options.trailer},
                                {"--output", &options.output}};
     set<string> seen;
     for (int i = 1; i < argc; ++i) {
@@ -160,10 +165,11 @@ private:
 
 // Checks the stacks of a candidate from its records alone: each stacked unit names a floor unit
 // of the witness, levels run 2, 3, ... per position without a gap, each unit's footprint lies
-// within the one below it, and each position's total height is strictly below the inside height.
+// within the one below it, and each position's total height is strictly below the inside height
+// (at most equal to it when the run allows a stack exactly at the inside height).
 // Returns the floor items the witness must cover: one per position, turning only when every unit
 // of the position may.
-optional<vector<ValidatorItem>> checkedPositions(const CandidateContent& content, Hundredths insideHeight) {
+optional<vector<ValidatorItem>> checkedPositions(const CandidateContent& content, Hundredths insideHeight, bool allowExactInsideHeight) {
     map<string, const HandlingUnitRecord*> units;
     for (const auto& unit : content.handlingUnits) {
         if (!units.emplace(unit.huId, &unit).second) return nullopt;
@@ -197,7 +203,7 @@ optional<vector<ValidatorItem>> checkedPositions(const CandidateContent& content
             height += unit.height.count();
             turns = turns && unit.rotationAllowed;
         }
-        if (stack.size() > 1 && height >= insideHeight.count()) return nullopt;
+        if (stack.size() > 1 && (allowExactInsideHeight ? height > insideHeight.count() : height >= insideHeight.count())) return nullopt;
         items.push_back({id, stack.front()->footprintLength, stack.front()->footprintWidth, turns});
     }
     return items;
@@ -212,7 +218,8 @@ CanonicalValue t3File(const LegacyRun& run) {
     for (const CandidateKey& key : run.run.store.liveKeys()) {
         const auto& content = run.run.store.find(key)->content();
         const TrailerProfile& profile = *profiles.at(content.slot.slotId);
-        const optional<vector<ValidatorItem>> positions = checkedPositions(content, profile.insideHeight);
+        const optional<vector<ValidatorItem>> positions =
+            checkedPositions(content, profile.insideHeight, run.config.stacking.allowExactInsideHeight);
         if (!positions) throw Refusal(Exit::Run, MessageCode::E_INPUT_CONFLICT, "stack check rejected candidate " + key.candidateId);
         const ValidatorRequest request{*positions, profile.usableLength, profile.usableWidth};
         if (!validateWitness(request, content.witness).accepted) {
@@ -242,7 +249,7 @@ void runCommand(const Options& options, const string& command) {
     CliInputs files;
     try {
         files = {options.paths, readCliInput(options.params), readCliInput(options.paths.product), readCliInput(options.pallets),
-                 readCliInput(options.layerSizes), readCliInput(options.assigned), options.trailer};
+                 readCliInput(options.layerSizes), readCliInput(options.assigned), readCliInput(options.overrides), options.trailer};
         if (fs::equivalent(options.paths.demand, options.paths.placeholder)) throw runtime_error("demand and placeholder name the same file");
         if (!fs::is_regular_file(options.paths.demand) || !fs::is_regular_file(options.paths.placeholder)) {
             throw runtime_error("demand or placeholder file missing or unreadable");
@@ -253,8 +260,9 @@ void runCommand(const Options& options, const string& command) {
     RunConfig config;
     config.workers = options.workers;
     LegacyRunSettings settings;
+    vector<EffectiveSetting> effective;
     try {
-        settings = cliLegacySettings(files, config);
+        settings = cliLegacySettings(files, config, &effective);
     } catch (const exception& error) {
         throw Refusal(Exit::Configuration, MessageCode::X_CONFIGURATION_REFUSED, error.what());
     }
@@ -319,7 +327,7 @@ void runCommand(const Options& options, const string& command) {
                              file.role == "demand" ? options.paths.demand : options.paths.placeholder;
         evidence.addInput({path, file.sha256});
     }
-    for (const auto* file : {&files.params, &files.pallets, &files.layerSizes, &files.assignedPallets}) {
+    for (const auto* file : {&files.params, &files.pallets, &files.layerSizes, &files.assignedPallets, &files.overrides}) {
         if (!file->path.empty()) evidence.addInput({file->path, sha256Hex(file->bytes)});
     }
     const auto elapsed = [](auto first, auto last) { return chrono::duration_cast<chrono::milliseconds>(last - first).count(); };
@@ -343,6 +351,14 @@ void runCommand(const Options& options, const string& command) {
         evidence.addTiming({"command start through output staging", workload, options.workers,
                             elapsed(start, chrono::steady_clock::now()), OB_M6_PLATFORM});
         const auto& budget = config.floor.budget;
+        CanonicalValue effectiveSettings = CanonicalValue::object();
+        for (const EffectiveSetting& setting : effective) {
+            auto value = parseJsonValue(setting.valueJson);
+            if (!value.ok()) throw runtime_error("cannot record setting " + setting.key + ": " + value.error->reason);
+            effectiveSettings.set(setting.key, CanonicalValue::object()
+                                                   .set("value", std::move(*value.value))
+                                                   .set("source", CanonicalValue::string(setting.source)));
+        }
         auto manifest = evidence.value();
         manifest.set("configuration_values", CanonicalValue::object()
                          .set("calendar_policy", CanonicalValue::string(followRequestedDepartures))
@@ -353,9 +369,14 @@ void runCommand(const Options& options, const string& command) {
                          .set("floor_templates", CanonicalValue::integer(budget.templates))
                          .set("floor_general_search_enabled", CanonicalValue::boolean(config.floor.stagesEnabled[3]))
                          .set("stacking_enabled", CanonicalValue::boolean(config.stacking.enabled))
+                         .set("stacking_allow_exact_inside_height", CanonicalValue::boolean(config.stacking.allowExactInsideHeight))
+                         .set("v3_parameter_applied", CanonicalValue::boolean(false))
                          .set("availability_offset_days", CanonicalValue::integer(settings.availabilityOffsetDays))
                          .set("params_sha256", CanonicalValue::string(sha256Hex(files.params.bytes)))
-                         .set("trailer_override", CanonicalValue::string(options.trailer)));
+                         .set("trailer_override", CanonicalValue::string(options.trailer))
+                         .set("overrides_sha256", files.overrides.path.empty() ? CanonicalValue::null()
+                                                                               : CanonicalValue::string(sha256Hex(files.overrides.bytes))));
+        manifest.set("effective_settings", std::move(effectiveSettings));
         bundle.write("evidence-manifest.json", jsonText(manifest));
         bundle.publish();
     } catch (const exception& error) {

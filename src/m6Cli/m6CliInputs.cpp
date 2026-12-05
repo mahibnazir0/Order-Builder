@@ -1,6 +1,7 @@
 #include "m6CliInputs.hpp"
 
 #include "json.hpp"
+#include "m6ClientFeed.hpp"
 #include "paramsFields.hpp"
 
 #include <algorithm>
@@ -272,7 +273,65 @@ void addCapabilities(const json& params, const string& trailer, LegacyRunSetting
     }
 }
 
+const json* valueAt(const json& root, const string& key) {
+    const json* node = &root;
+    size_t start = 0;
+    while (true) {
+        const size_t dot = key.find('.', start);
+        const string part = key.substr(start, dot == string::npos ? string::npos : dot - start);
+        if (!node->is_object() || !node->contains(part)) return nullptr;
+        node = &node->at(part);
+        if (dot == string::npos) return node;
+        start = dot + 1;
+    }
+}
+
+// Writes each overridden value into a copy of the params file, refusing any key a run may not set.
+void applyOverride(const json& override, const string& prefix, json& merged) {
+    const auto& keys = overridableSettings();
+    if (find(keys.begin(), keys.end(), prefix) != keys.end()) {
+        json* node = &merged;
+        size_t start = 0;
+        for (size_t dot = prefix.find('.'); dot != string::npos; start = dot + 1, dot = prefix.find('.', start)) {
+            json& next = (*node)[prefix.substr(start, dot - start)];
+            if (next.is_null()) next = json::object();
+            if (!next.is_object()) throw invalid_argument("run override: " + prefix.substr(0, dot) + " is not an object in params");
+            node = &next;
+        }
+        (*node)[prefix.substr(start)] = override;
+        return;
+    }
+    const bool parentOfAllowed = any_of(keys.begin(), keys.end(), [&](const string& key) {
+        return prefix.empty() || key.compare(0, prefix.size() + 1, prefix + ".") == 0;
+    });
+    if (!override.is_object() || !parentOfAllowed) throw invalid_argument("run override may not set " + (prefix.empty() ? string("the whole file") : prefix));
+    for (const auto& [name, value] : override.items()) applyOverride(value, prefix.empty() ? name : prefix + "." + name, merged);
+}
+
+vector<string> eligibleStatusesOf(const json& params) {
+    const json* listed = valueAt(params, "m6.eligibleStatuses");
+    if (listed == nullptr) return defaultEligibleStatuses();
+    if (!listed->is_array() || listed->empty()) throw invalid_argument("m6.eligibleStatuses must be a nonempty array of strings");
+    vector<string> statuses;
+    for (const json& status : *listed) {
+        if (!status.is_string()) throw invalid_argument("m6.eligibleStatuses must be a nonempty array of strings");
+        if (find(statuses.begin(), statuses.end(), status.get<string>()) != statuses.end()) {
+            throw invalid_argument("m6.eligibleStatuses lists " + status.dump() + " twice");
+        }
+        statuses.push_back(status.get<string>());
+    }
+    return statuses;
+}
+
 }  // namespace
+
+const vector<string>& overridableSettings() {
+    static const vector<string> keys = {"selection.maxDaysPulledForward", "m6.availabilityOffsetDays", "m6.floor.rowSequences",
+                                        "m6.floor.templates", "m6.floor.searchNodes", "m6.floor.generalSearch",
+                                        "m6.stacking.enabled", "m6.stacking.allowExactInsideHeight", "m6.eligibleStatuses",
+                                        "m6.defaultParameter.value", "m6.v3Parameter"};
+    return keys;
+}
 
 CliInput readCliInput(const string& path) {
     if (path.empty()) return {};
@@ -284,8 +343,11 @@ CliInput readCliInput(const string& path) {
     return {path, std::move(bytes)};
 }
 
-LegacyRunSettings cliLegacySettings(const CliInputs& inputs, RunConfig& run) {
-    const json params = readSettings(inputs.params.bytes);
+LegacyRunSettings cliLegacySettings(const CliInputs& inputs, RunConfig& run, vector<EffectiveSetting>* effective) {
+    const json fileParams = readSettings(inputs.params.bytes);
+    const json overrides = inputs.overrides.path.empty() ? json::object() : readSettings(inputs.overrides.bytes);
+    json params = fileParams;
+    applyOverride(overrides, "", params);
     LegacyRunSettings settings;
     addCapabilities(params, inputs.trailer, settings);
     const json selection = params.value("selection", json::object());
@@ -323,6 +385,10 @@ LegacyRunSettings cliLegacySettings(const CliInputs& inputs, RunConfig& run) {
     if (m6Stacking.contains("enabled")) {
         if (!m6Stacking.at("enabled").is_boolean()) throw invalid_argument("m6.stacking.enabled must be a boolean");
         run.stacking.enabled = m6Stacking.at("enabled").get<bool>();
+    }
+    if (m6Stacking.contains("allowExactInsideHeight")) {
+        if (!m6Stacking.at("allowExactInsideHeight").is_boolean()) throw invalid_argument("m6.stacking.allowExactInsideHeight must be a boolean");
+        run.stacking.allowExactInsideHeight = m6Stacking.at("allowExactInsideHeight").get<bool>();
     }
     if (run.stacking.enabled) {
         if (!params.contains("criSafeLimitLb") || !params.at("criSafeLimitLb").is_array() || params.at("criSafeLimitLb").size() != 10) {
@@ -378,6 +444,56 @@ LegacyRunSettings cliLegacySettings(const CliInputs& inputs, RunConfig& run) {
         if (!file->path.empty()) settings.settingsFingerprints.emplace(role, sha256Hex(file->bytes));
     }
     if (!inputs.trailer.empty()) settings.settingsFingerprints.emplace("trailer-override", sha256Hex(inputs.trailer));
+    if (!inputs.overrides.path.empty()) settings.settingsFingerprints.emplace("overrides", sha256Hex(inputs.overrides.bytes));
+
+    // The UI default parameter: its name and value from the params file, its value overridable.
+    if (const json* parameter = valueAt(fileParams, "m6.defaultParameter")) {
+        const json* name = valueAt(*parameter, "name");
+        const json* value = valueAt(*parameter, "value");
+        if (!parameter->is_object() || name == nullptr || !name->is_string() || name->get_ref<const string&>().empty() || value == nullptr ||
+            !value->is_string()) {
+            throw invalid_argument("m6.defaultParameter needs a nonempty string name and a string value");
+        }
+        settings.config.defaultParameter = DefaultParameterInput{name->get<string>(), value->get<string>(), "params-file", nullopt};
+    }
+    if (const json* overridden = valueAt(overrides, "m6.defaultParameter.value")) {
+        if (!settings.config.defaultParameter) throw invalid_argument("run override of m6.defaultParameter.value needs its name in the params file");
+        if (!overridden->is_string()) throw invalid_argument("m6.defaultParameter.value must be a string");
+        settings.config.defaultParameter->overrideValue = overridden->get<string>();
+    }
+    const vector<string> eligibleStatuses = eligibleStatusesOf(params);
+
+    if (effective != nullptr) {
+        const auto sourceOf = [&](const string& key) {
+            if (valueAt(overrides, key) != nullptr) return string("run-override");
+            if (valueAt(fileParams, key) != nullptr) return string("params-file");
+            return string("code-default");
+        };
+        const DefaultParameterRecord parameter = recordDefaultParameter(settings.config.defaultParameter);
+        string searchNodesSource = sourceOf("m6.floor.searchNodes");
+        if (searchNodesSource == "code-default" && valueAt(fileParams, "selection.floor.searchStateLimit") != nullptr) {
+            searchNodesSource = "params-file (selection.floor.searchStateLimit)";
+        }
+        const json* v3Parameter = valueAt(params, "m6.v3Parameter");
+        const vector<pair<json, string>> values = {
+            {settings.config.pullForwardDays, sourceOf("selection.maxDaysPulledForward")},
+            {settings.availabilityOffsetDays, sourceOf("m6.availabilityOffsetDays")},
+            {run.floor.budget.rowSequences, sourceOf("m6.floor.rowSequences")},
+            {run.floor.budget.templates, sourceOf("m6.floor.templates")},
+            {run.floor.budget.searchNodes, searchNodesSource},
+            {run.floor.stagesEnabled[3], sourceOf("m6.floor.generalSearch")},
+            {run.stacking.enabled, sourceOf("m6.stacking.enabled")},
+            {run.stacking.allowExactInsideHeight, sourceOf("m6.stacking.allowExactInsideHeight")},
+            {eligibleStatuses, sourceOf("m6.eligibleStatuses")},
+            {parameter.known ? json(effectiveDefaultParameterValue(parameter)) : json(nullptr),
+             parameter.overrideValue ? "run-override" : parameter.known ? "params-file" : "code-default"},
+            {v3Parameter != nullptr ? *v3Parameter : json(nullptr), sourceOf("m6.v3Parameter")},
+        };
+        effective->clear();
+        for (size_t index = 0; index < values.size(); ++index) {
+            effective->push_back({overridableSettings()[index], values[index].first.dump(), values[index].second});
+        }
+    }
     return settings;
 }
 

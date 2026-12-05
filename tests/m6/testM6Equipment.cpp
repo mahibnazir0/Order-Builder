@@ -2,6 +2,8 @@
 #include "doctest.h"
 #include "m6Equipment.hpp"
 #include "m6Fixtures.hpp"
+#include "m6LegacyDay.hpp"
+#include "m6Slots.hpp"
 
 #include <string>
 #include <vector>
@@ -35,6 +37,12 @@ EquipmentResult resolve(const vector<string>& codes, const EquipmentSettings& se
     const Parsed<EquipmentResult> result = resolveEquipment("L1", friday, codes, settings);
     REQUIRE(result.ok());
     return *result.value;
+}
+
+LegacyConfig knowsBothTypes() {
+    LegacyConfig config;
+    config.reservations.knownEquipment = {"53F", "48F"};
+    return config;
 }
 
 MessageCode onlyCode(const EquipmentResult& result) {
@@ -118,12 +126,47 @@ TEST_CASE("UT-50-09: a load 0.01 lb under the payload fits and 0.01 lb over does
     CHECK_FALSE(payloadFits(Hundredths(4500001), profile));
 }
 
-TEST_CASE("UT-50-10: ordered fleet slots kept in order" * doctest::skip() * doctest::description("SKIP: conditional on C1 - ordered fleet not approved")) {
-    FAIL("conditional on C1 - ordered fleet not approved");
+TEST_CASE("UT-50-10: TL and TF bookings are separate lanes, each with its own equipment and slots in booking order") {
+    m6LegacyDay::Day day;
+    day.bookings = {m6LegacyDay::bookingRow("2026-11-27", "2026-11-27", "3", "TL", "53F"),
+                    m6LegacyDay::bookingRow("2026-11-27", "2026-11-27", "2", "TF", "48F")};
+    const SlotResult result = *buildSlots(m6LegacyDay::freeze("tlAndTf", day, knowsBothTypes()), knowsBothTypes()).value;
+    for (const Message& message : result.messages) CHECK(message.code != MessageCode::W_DUPLICATE_BOOKING);
+    REQUIRE(result.slots.size() == 5);
+    const string tf = laneIdOf("2027", "2528", "TF");
+    const string tl = laneIdOf("2027", "2528", "TL");
+    const vector<pair<string, int64_t>> expected = {{tf, 0}, {tf, 1}, {tl, 0}, {tl, 1}, {tl, 2}};
+    for (size_t index = 0; index < expected.size(); ++index) {
+        CAPTURE(index);
+        CHECK(result.slots[index].laneId == expected[index].first);
+        CHECK(result.slots[index].position == expected[index].second);
+        CHECK(result.slots[index].equipment == (expected[index].first == tf ? "48F" : "53F"));
+    }
+    // Each lane-date resolves its own single type; neither is E_MIXED_EQUIPMENT.
+    CHECK(resolve({"53F", "53F", "53F"}).equipment->code == "53F");
+    CHECK(resolve({"48F", "48F"}).equipment->code == "48F");
 }
 
-TEST_CASE("UT-50-11: no cap-only sort in ordered fleet mode" * doctest::skip() * doctest::description("SKIP: conditional on C1 - ordered fleet not approved")) {
-    FAIL("conditional on C1 - ordered fleet not approved");
+TEST_CASE("UT-50-11: slots follow lane, date and booking position, never capacity, whatever the file order") {
+    // TL books the larger 53F and TF the smaller 48F: a capacity sort would put TL first.
+    const auto slotsOf = [](const vector<string>& bookings, const string& name) {
+        m6LegacyDay::Day day;
+        day.bookings = bookings;
+        return buildSlots(m6LegacyDay::freeze(name, day, knowsBothTypes()), knowsBothTypes()).value->slots;
+    };
+    const string tlRow = m6LegacyDay::bookingRow("2026-11-27", "2026-11-27", "2", "TL", "53F");
+    const string tfRow = m6LegacyDay::bookingRow("2026-11-27", "2026-11-27", "1", "TF", "48F");
+    const vector<Slot> forward = slotsOf({tlRow, tfRow}, "capForward");
+    const vector<Slot> reversed = slotsOf({tfRow, tlRow}, "capReversed");
+    REQUIRE(forward.size() == 3);
+    REQUIRE(reversed.size() == 3);
+    CHECK(forward[0].equipment == "48F");
+    CHECK(forward[0].laneId == laneIdOf("2027", "2528", "TF"));
+    for (size_t index = 0; index < forward.size(); ++index) {
+        CHECK(forward[index].slotId == reversed[index].slotId);
+        CHECK(forward[index].position == reversed[index].position);
+    }
+    CHECK(onlyCode(resolve({"53F", "48F"})) == MessageCode::E_MIXED_EQUIPMENT);
 }
 
 TEST_CASE("UT-50-12: least-cost container selection is refused") {

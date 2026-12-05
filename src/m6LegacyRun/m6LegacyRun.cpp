@@ -83,7 +83,9 @@ Parsed<LegacyRun> runLegacy(const LegacyInputPaths& paths, const LegacyRunSettin
             convertLine(snapshot, row.lineIndex, row.variants, settings.config,
                         assigned == settings.assignedPalletIds.end() ? nullopt : optional<string>(assigned->second));
         if (!line.ok()) {
-            messages.push_back(excluded(row.sourceRowId, line.error->field, line.error->reason));
+            Message refusal = excluded(row.sourceRowId, line.error->field, line.error->reason);
+            if (line.error->field == "PalletID") refusal.code = MessageCode::X_PALLET_ASSIGNMENT_UNKNOWN;
+            messages.push_back(std::move(refusal));
             continue;
         }
         const ob::STRRecord& demand = snapshot.demand.str[row.lineIndex];

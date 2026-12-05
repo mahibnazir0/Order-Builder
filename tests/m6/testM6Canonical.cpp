@@ -156,7 +156,7 @@ TEST_CASE("UT-02-10 PROPOSED: duplicate keys cannot hide a refused JSON value") 
 
 TEST_CASE("UT-02-11 PROPOSED: nested signed integers stay exact at the JSON boundary") {
     const string boundary = "[-9223372036854775808,9223372036854775807]";
-    const string nested = string(64, '[') + boundary + string(64, ']');
+    const string nested = string(maxJsonNestingDepth - 1, '[') + boundary + string(maxJsonNestingDepth - 1, ']');
     const auto parsed = parseJsonValue(nested);
     REQUIRE(parsed.ok());
     CHECK(textOf(*parsed.value) == nested);
@@ -165,10 +165,24 @@ TEST_CASE("UT-02-11 PROPOSED: nested signed integers stay exact at the JSON boun
     CHECK_FALSE(parseJsonValue("[18446744073709551616]").ok());
 }
 
-TEST_CASE("UT-02-12 PROPOSED: maximum canonical input nesting" * doctest::skip() *
-          doctest::description("SKIP: blocked - needs decision: What maximum JSON nesting depth should M6 accept?")) {
-    const string deeplyNested = string(10000, '[') + "0" + string(10000, ']');
-    CHECK_FALSE(parseJsonValue(deeplyNested).ok());
+TEST_CASE("UT-02-12: input nested deeper than 64 levels is refused with E_INPUT_SCHEMA") {
+    CHECK(maxJsonNestingDepth == 64);
+    const auto nestedTo = [](size_t depth, const string& open, const string& inner, const string& close) {
+        string text;
+        for (size_t level = 0; level < depth; ++level) text += open;
+        text += inner;
+        for (size_t level = 0; level < depth; ++level) text += close;
+        return text;
+    };
+    CHECK(parseJsonValue(nestedTo(64, "[", "0", "]")).ok());
+    CHECK(parseJsonValue(nestedTo(63, "{\"k\":", "[\"[[[{\\\"\"]", "}")).ok());
+    for (const string& refused : {nestedTo(65, "[", "0", "]"), nestedTo(65, "{\"k\":", "0", "}"), nestedTo(10000, "[", "0", "]")}) {
+        const auto parsed = parseJsonValue(refused);
+        REQUIRE_FALSE(parsed.ok());
+        CHECK(parsed.error->field == "json_depth");
+        CHECK(parsed.error->text == "65");
+        CHECK(parsed.error->reason.rfind("E_INPUT_SCHEMA:", 0) == 0);
+    }
 }
 
 }  // TEST_SUITE

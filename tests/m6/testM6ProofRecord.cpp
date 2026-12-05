@@ -61,9 +61,26 @@ TEST_CASE("UT-45-03: the constructed 21 fixture is labelled CONSTRUCTED and cann
     CHECK(relabel(con21, FixtureProvenance::Constructed).ok());
 }
 
-TEST_CASE("UT-45-04: an approved replacement fixture" * doctest::skip() *
-          doctest::description("SKIP: blocked by A4 - no replacement fixture approved yet")) {
-    FAIL("blocked by A4 - no replacement fixture approved yet");
+TEST_CASE("UT-45-04: the benchmark stand-ins are CONSTRUCTED, never an approved replacement, and their results are pinned") {
+    // No replacement fixture is approved: UFX-AUG11 (UT-41-15) and UFX-CON21 (UT-43-17) stand in.
+    const vector<LabelledFixture> standIns = {
+        {"UFX-AUG11", FixtureProvenance::Constructed, "328 rows on 100.00 in", "11 footprints rebuilt from the 6 Aug demand"},
+        {"UFX-CON21", FixtureProvenance::Constructed, "21 positions fit", "preview 8"}};
+    for (const LabelledFixture& fixture : standIns) {
+        CAPTURE(fixture.name);
+        CHECK_FALSE(relabel(fixture, FixtureProvenance::ApprovedReplacement).ok());
+        CHECK_FALSE(relabel(fixture, FixtureProvenance::Historical).ok());
+        CHECK(relabel(fixture, FixtureProvenance::Constructed).value->provenance == FixtureProvenance::Constructed);
+    }
+    const TrailerProfile con21{"UFX-CON21", m6Fixtures::con21Length, m6Fixtures::con21Width, Hundredths(11000), Hundredths(4500000), nullopt, {}};
+    const FloorConfig config;
+    const Parsed<FloorResult> result = checkFloor(m6Fixtures::con21Units(), con21.usableLength, con21.usableWidth, config);
+    REQUIRE(result.ok());
+    const ProofRecord record = buildProofRecord(m6Fixtures::con21Units(), con21, config, *result.value);
+    CHECK(record.verdict == FloorVerdict::Fits);
+    CHECK(record.witness.size() == 21);
+    CHECK(record.complete);
+    CHECK(record.catalogueKind == CatalogueKind::Full);
 }
 
 }  // TEST_SUITE

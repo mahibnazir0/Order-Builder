@@ -10,7 +10,8 @@
 // product and pallet type, the trailer catalogue and any trusted building IDs are settings.
 // A line with no measures becomes a NEEDS_MAPPING unit (E_CARGO_FORM_UNMAPPED), never a guessed
 // size. A line the join or conversion refuses is not planned and is reported in `messages`, as the
-// join reports it (E_JOIN_MISSING, X_LEGACY_ROW_EXCLUDED, ...).
+// join reports it (E_JOIN_MISSING, X_LEGACY_ROW_EXCLUDED, ...); an explicit PalletID the product
+// does not list is X_PALLET_ASSIGNMENT_UNKNOWN (D5, decided 5 Dec 2026).
 // ============================================================================
 
 #include "m6Equipment.hpp"

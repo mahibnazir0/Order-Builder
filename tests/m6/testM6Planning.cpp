@@ -5,6 +5,7 @@
 #include <limits>
 #include "m6Filler.hpp"
 #include "m6Fixtures.hpp"
+#include "m6GoldenReference.hpp"
 #include "m6Invalidation.hpp"
 #include "m6LaneDatePlanner.hpp"
 #include "m6RunOrchestrator.hpp"
@@ -180,7 +181,7 @@ TEST_CASE("UT-60-05: a row overdue at the first departure is required on it") {
     CHECK(serviceClassFor(plusDays(-2), friday) == ServiceClass::MustGo);
 }
 
-TEST_CASE("UT-60-06: service class from the new feed" * doctest::skip() * doctest::description("SKIP: blocked by A1 - Importance/Status mapping not approved")) {
+TEST_CASE("UT-60-06: service class from the new feed" * doctest::skip() * doctest::description("SKIP: real feed - Importance to service class mapping needs the real file (A1); Status decided in UT-11-13")) {
     FAIL("blocked by A1 - Importance/Status mapping not approved");
 }
 
@@ -265,12 +266,24 @@ TEST_CASE("UT-61-11: in legacy mode availability on the departure date counts, a
 }
 
 TEST_CASE("UT-61-11 (feed): available exactly at the cut-off in feed mode" * doctest::skip() *
-          doctest::description("SKIP: blocked by A1 - feed cut-off rule not approved")) {
-    FAIL("blocked by A1 - feed cut-off rule not approved");
+          doctest::description("SKIP: real feed - AvailableBy time zone and cut-off need the real file (A1); legacy pinned in UT-11-11")) {
+    FAIL("real feed - AvailableBy time zone and cut-off need the real file");
 }
 
-TEST_CASE("UT-61-12: a per-lane pull-forward window" * doctest::skip() * doctest::description("SKIP: blocked by A2 - per-lane limit not approved")) {
-    FAIL("blocked by A2 - per-lane limit not approved");
+TEST_CASE("UT-61-12: one run-wide pull-forward window of 10 days applies to every lane") {
+    CHECK(RunConfig{}.pullForwardDays == 10);
+    RunInputs inputs{{}, {m6Fixtures::slot7D("L1", 0), m6Fixtures::slot7D("L2", 0)}, "synthetic"};
+    for (const string lane : {"L1", "L2"}) {
+        inputs.sources.push_back(sourceOf(lane + "-A", lane, "80", 0, 0));
+        inputs.sources.push_back(sourceOf(lane + "-D10", lane, "10", 0, 10));
+        inputs.sources.push_back(sourceOf(lane + "-D11", lane, "10", 0, 11));
+    }
+    const RunResult result = runOf(inputs);
+    for (const string lane : {"L1", "L2"}) {
+        const map<string, long long> loads = loadsOn(result, lane, 0);
+        CHECK(loads.count(lane + "-D10") == 1);
+        CHECK(loads.count(lane + "-D11") == 0);
+    }
 }
 
 TEST_CASE("UT-62-01: separate buildings never share a truck") {
@@ -315,22 +328,45 @@ TEST_CASE("UT-62-04 UT-62-05: with a mapping, one mixed same-site truck per lane
 TEST_CASE("UT-62-06: the 50% building rounding is M5's, with literal targets") {
     // Worked by hand from M5's rule: a building rounds up when its fraction is at least the
     // percentage; over the reservation the least urgent yields, under it the most urgent gains.
-    const vector<ob::m5::BuildingEstimate> estimates = {{"B1", 1.5L, 0}, {"B2", 1.4L, 1}};
+    const vector<BuildingEstimateHundredths> estimates = {{"B1", 150, 0}, {"B2", 140, 1}};
     using Targets = map<ob::m5::GroupId, size_t>;
     CHECK(buildingSlotTargets(estimates, 3, 50) == Targets{{"B1", 2}, {"B2", 1}});
     CHECK(buildingSlotTargets(estimates, 2, 50) == Targets{{"B1", 2}, {"B2", 0}});
     CHECK(buildingSlotTargets(estimates, 4, 50) == Targets{{"B1", 3}, {"B2", 1}});
     // M5's own case at 75 (testM5TieRule "Tom item 5"): 17.7 -> 17 and 3.3 -> 3, then the spare
     // reservation goes to the more urgent second building.
-    CHECK(buildingSlotTargets({{"first", 17.7L, 1}, {"second", 3.3L, 0}}, 21, 75) == Targets{{"first", 17}, {"second", 4}});
+    CHECK(buildingSlotTargets({{"first", 1770, 1}, {"second", 330, 0}}, 21, 75) == Targets{{"first", 17}, {"second", 4}});
     static_assert(is_same<decltype(&buildingSlotTargets),
-                               Targets (*)(const vector<ob::m5::BuildingEstimate>&, size_t, int)>::value,
-                  "the percentage is a whole number, not a floating-point value");
+                               Targets (*)(const vector<BuildingEstimateHundredths>&, size_t, int)>::value,
+                  "the estimate is integer hundredths of a truck and the percentage a whole number");
 }
 
-TEST_CASE("UT-63-01: the comparator ranks as at the frozen reference" * doctest::skip() *
-          doctest::description("SKIP: blocked by D3/E8 - golden reference 29dce40 comparison not yet run")) {
-    FAIL("blocked by D3/E8 - golden reference 29dce40 comparison not yet run");
+TEST_CASE("UT-63-01: the comparator ranks every pair of 160 keys as M5's M4-urgency comparator at 29dce40") {
+    // comparator.txt holds M5's better() bits for the same keys, whole pounds and cubic inches,
+    // which M6 reads as 0.01 lb and (0.01 in)^3; no building groups, as M6 calls it.
+    const vector<m6Golden::ComparatorCase> cases = m6Golden::comparatorCases();
+    const auto keyOf = [](const m6Golden::ComparatorCase& side) {
+        PlanChoiceKey key;
+        key.shippedByClass.assign(side.shippedByClass.begin(), side.shippedByClass.end());
+        key.loadedTrucks = side.loadedTrucks;
+        key.shippedWeightHundredths = side.weightLb * 100;
+        key.shippedCube = side.cubeCubicIn * 1000000;
+        key.records = side.records;
+        key.membership = side.membership;
+        return key;
+    };
+    istringstream golden(m6Golden::fileText("comparator.txt"));
+    size_t compared = 0;
+    for (string name, bits; golden >> name >> bits; ++compared) {
+        CAPTURE(name);
+        REQUIRE((name == "cube" || name == "weight"));
+        const BindingMeasure binding = name == "weight" ? BindingMeasure::Weight : BindingMeasure::Cube;
+        REQUIRE(bits.size() == cases.size() * cases.size() / 4);
+        CHECK(m6Golden::comparisonBits(cases, [&](const m6Golden::ComparatorCase& left, const m6Golden::ComparatorCase& right) {
+                  return betterKey(binding, keyOf(left), keyOf(right));
+              }) == bits);
+    }
+    CHECK(compared == 2);
 }
 
 TEST_CASE("UT-63-02: a plan serving every required unit beats one that adds filler but drops a required unit") {
@@ -808,7 +844,7 @@ TEST_CASE("UT-63-19: a load exactly at payload, cap and floor length is legal, a
     CHECK(reach == m6Fixtures::profile7D().usableLength.count());
     HandlingUnitRecord unit = result.store.find(fridayL1)->content().handlingUnits.front();
     unit.height = Hundredths(5500);
-    const StackRules rules{Hundredths(11000), vector<Hundredths>(11, Hundredths(1000000)), true, {}};
+    const StackRules rules{Hundredths(11000), vector<Hundredths>(11, Hundredths(1000000)), true, {}, false};
     CHECK(checkStack({{unit, 5, Hundredths(0), false, false, "S"}, {unit, 5, Hundredths(0), false, false, "S"}}, rules).refusal ==
           StackRefusal::HeightAtLimit);
 }
@@ -1193,12 +1229,18 @@ TEST_CASE("UT-64-13 PROPOSED: long Unicode source identities and field separator
     CHECK(runInputsFingerprint(left) != runInputsFingerprint(right));
 }
 
-TEST_CASE("UT-62-08 PROPOSED: exact input for building rounding" * doctest::skip() *
-          doctest::description("SKIP: blocked - needs decision: What exact quantity and scale should M6 use for building truck estimates at a whole-percent threshold?")) {
-    // The legacy estimate has a floating representation; 17.70 is exactly at 70% in decimal.
-    const auto result = buildingSlotTargets({{"A", 17.70L, 0}, {"B", 1.75L, 1}}, 19, 70);
-    REQUIRE(result.count("A") == 1);
-    CHECK(result.at("A") == 18);
+TEST_CASE("UT-62-08: building estimates are integer hundredths of a truck against a whole percent") {
+    // 17.70 trucks is exactly at 70% and rounds up; one hundredth less does not.
+    const auto atThreshold = buildingSlotTargets({{"A", 1770, 0}, {"B", 175, 1}}, 19, 70);
+    REQUIRE(atThreshold.count("A") == 1);
+    CHECK(atThreshold.at("A") == 18);
+    CHECK(atThreshold.at("B") == 1);
+    const auto belowThreshold = buildingSlotTargets({{"A", 1769, 0}, {"B", 175, 1}}, 19, 70);
+    CHECK(belowThreshold.at("A") == 17);
+    CHECK(belowThreshold.at("B") == 2);
+    CHECK(buildingSlotTargets({{"A", 1769, 0}, {"B", 100, 1}}, 18, 70) == map<ob::m5::GroupId, size_t>{{"A", 17}, {"B", 1}});
+    CHECK(buildingSlotTargets({{"A", 1770, 0}, {"B", 100, 1}}, 19, 70) == map<ob::m5::GroupId, size_t>{{"A", 18}, {"B", 1}});
+    CHECK(buildingSlotTargets({{"A", -250, 0}, {"B", 100, 1}}, 1, 70) == map<ob::m5::GroupId, size_t>{{"A", 0}, {"B", 1}});
 }
 
 TEST_CASE("UT-63-23 PROPOSED: positive sub-hundredth unit-load demand still consumes the cap") {
@@ -1318,6 +1360,26 @@ TEST_CASE("UT-63-32 PROPOSED: a stack exactly at the inside height is refused, o
     const LaneDatePlan taken = planLaneDate(stackRequest(below));
     CHECK(taken.trucks[0].stacked.size() == 1);
     CHECK(taken.unplaced.empty());
+}
+
+TEST_CASE("UT-63-32: m6.stacking.allowExactInsideHeight true takes a stack exactly at the inside height") {
+    vector<PlanUnit> atLimit = stackableUnits("A", 11);
+    for (PlanUnit& unit : atLimit) unit.unit.height = Hundredths(5500);
+    LaneDateRequest request = stackRequest(atLimit);
+    CHECK_FALSE(request.stacking.allowExactInsideHeight);
+    request.stacking.allowExactInsideHeight = true;
+    const LaneDatePlan taken = planLaneDate(request);
+    REQUIRE(taken.trucks.size() == 1);
+    CHECK(taken.trucks[0].stacked.size() == 1);
+    CHECK(taken.unplaced.empty());
+
+    vector<PlanUnit> over = stackableUnits("A", 11);
+    for (PlanUnit& unit : over) unit.unit.height = Hundredths(5501);
+    LaneDateRequest overRequest = stackRequest(over);
+    overRequest.stacking.allowExactInsideHeight = true;
+    const LaneDatePlan refused = planLaneDate(overRequest);
+    CHECK(refused.trucks[0].stacked.empty());
+    CHECK(refused.unplaced.size() == 1);
 }
 
 TEST_CASE("UT-63-33 PROPOSED: the CRI safe limit counts the base's own upper layers and everything above") {

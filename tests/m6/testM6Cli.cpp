@@ -70,8 +70,8 @@ struct TestRun {
     fs::path log;
     string args;
 
-    explicit TestRun(const string& name)
-        : paths(m6LegacyDay::write(name, m6LegacyDay::Day{})), folder(fs::path(paths.demand).parent_path()),
+    explicit TestRun(const string& name, const m6LegacyDay::Day& day = {})
+        : paths(m6LegacyDay::write(name, day)), folder(fs::path(paths.demand).parent_path()),
           params(folder / "params.json"), log(folder / "cli.log") {
         ofstream product(paths.product);
         product << "ID,Description,Length,Width,Height,Strength,UoM,Weight,Cases_Layer,Layers_Unit_Load,Cases_Unit_Load,Pallet_ID,"
@@ -87,7 +87,36 @@ struct TestRun {
         requireCliSuccess(cli(args + " --output " + shellPath(output) + " --workers " + to_string(workers), log), log);
         return output;
     }
+
+    // A params file: the fixture's trailer with `extra` members added at the top level.
+    fs::path paramsWith(const string& name, const string& extra) const {
+        string text = contents(params);
+        text.insert(1, extra + ",");
+        const fs::path file = folder / (name + ".json");
+        ofstream(file, ios::binary) << text;
+        return file;
+    }
+
+    fs::path file(const string& name, const string& text) const {
+        const fs::path path = folder / name;
+        ofstream(path, ios::binary) << text;
+        return path;
+    }
+
+    // Runs with another params file and any further switches; the exit status and output folder.
+    pair<int, fs::path> runWith(const string& name, const fs::path& otherParams, const string& extraArgs = "") const {
+        const fs::path output = folder / name;
+        return {cli(cliPaths(paths, otherParams) + extraArgs + " --output " + shellPath(output), log), output};
+    }
 };
+
+json manifestOf(const fs::path& output) { return json::parse(contents(output / "evidence-manifest.json")); }
+
+string unheldOf(const fs::path& output) {
+    const json machine = json::parse(contents(output / "machine.json"));
+    REQUIRE(machine.at("ledger").at("rows").size() == 1);
+    return machine.at("ledger").at("rows").at(0).at("unheld_qty").get<string>();
+}
 
 fs::path findFile(const fs::path& folder, const string& needle) {
     fs::path path;
@@ -230,19 +259,126 @@ TEST_CASE("UT-94-06 PROPOSED: the shipped params file runs the M6 command with g
     CHECK(values.at("floor_templates") == ob::m6::FloorBudget{}.templates);
     CHECK(values.at("stacking_enabled") == true);
     CHECK(values.at("availability_offset_days") == 1);
+    CHECK(values.at("stacking_allow_exact_inside_height") == false);
+    CHECK(values.at("v3_parameter_applied") == false);
+    CHECK(values.at("overrides_sha256").is_null());
+    const json& effective = manifest.at("effective_settings");
+    CHECK(effective.at("selection.maxDaysPulledForward") == json({{"value", 10}, {"source", "params-file"}}));
+    CHECK(effective.at("m6.stacking.allowExactInsideHeight") == json({{"value", false}, {"source", "code-default"}}));
+    CHECK(effective.at("m6.eligibleStatuses") == json({{"value", {"0", ""}}, {"source", "code-default"}}));
+    CHECK(effective.at("m6.v3Parameter") == json({{"value", nullptr}, {"source", "code-default"}}));
+    CHECK(effective.size() == 11);
 }
 
-TEST_CASE("UT-11-11: AP3 availability equals departure" * doctest::skip() *
-          doctest::description("SKIP: blocked - needs decision: E1 same-time AvailableBy cutoff and time zone")) {}
+TEST_CASE("UT-11-11: a line is available on AVAIL_DATE + m6.availabilityOffsetDays (default 1), the boundary day included") {
+    // One 250 CS line departing Friday 27 Nov on the one booked truck.
+    const auto dayAvailable = [](const string& availDate) {
+        m6LegacyDay::Day day;
+        day.demandRows = {m6LegacyDay::strRow("R1", "UFX-PROD", "2026-11-27", "250", "CS", "2027", "2528", "S1", availDate)};
+        return day;
+    };
+    const TestRun dayBefore("cli-avail-day-before", dayAvailable("2026-11-26"));
+    CHECK(unheldOf(dayBefore.run("default")) == "0");
+    const TestRun sameDay("cli-avail-same-day", dayAvailable("2026-11-27"));
+    const fs::path notYet = sameDay.run("default");
+    CHECK(unheldOf(notYet) == "250");
+    CHECK(manifestOf(notYet).at("effective_settings").at("m6.availabilityOffsetDays") == json({{"value", 1}, {"source", "code-default"}}));
+    const auto [status, offsetZero] = sameDay.runWith("offset-0", sameDay.paramsWith("offset0", R"("m6":{"availabilityOffsetDays":0})"));
+    requireCliSuccess(status, sameDay.log);
+    CHECK(unheldOf(offsetZero) == "0");
+}
 
-TEST_CASE("UT-11-19: AP3 Status changes eligibility" * doctest::skip() *
-          doctest::description("SKIP: blocked - needs decision: E1 meaning of Status values other than 0 and blanks")) {}
+TEST_CASE("UT-11-19: m6.eligibleStatuses is read, checked and recorded; the STR feed has no Status, so it plans the same") {
+    const TestRun fixture("cli-eligible-statuses");
+    const fs::path standard = fixture.run("default");
+    CHECK(manifestOf(standard).at("effective_settings").at("m6.eligibleStatuses") == json({{"value", {"0", ""}}, {"source", "code-default"}}));
+    const auto [status, zeroOnly] = fixture.runWith("zero-only", fixture.paramsWith("zeroOnly", R"("m6":{"eligibleStatuses":["0"]})"));
+    requireCliSuccess(status, fixture.log);
+    CHECK(manifestOf(zeroOnly).at("effective_settings").at("m6.eligibleStatuses") == json({{"value", {"0"}}, {"source", "params-file"}}));
+    CHECK(contents(zeroOnly / "board.txt") == contents(standard / "board.txt"));
+    CHECK(unheldOf(zeroOnly) == unheldOf(standard));
+    int refusal = 0;
+    for (const char* bad : {R"([])", R"("0")", R"([0])", R"(["0","0"])", R"({"0":true})"}) {
+        CAPTURE(bad);
+        const auto [code, output] = fixture.runWith("refused-" + to_string(refusal), fixture.paramsWith("bad" + to_string(refusal), string(R"("m6":{"eligibleStatuses":)") + bad + "}"));
+        ++refusal;
+        CHECK(code == 4);
+        CHECK(contents(fixture.log).find("m6.eligibleStatuses") != string::npos);
+        CHECK_FALSE(fs::exists(output));
+    }
+}
 
-TEST_CASE("UT-13-04: AP3 default and overrides" * doctest::skip() *
-          doctest::description("SKIP: blocked - needs decision: E1 default parameter name, value and override precedence")) {}
+TEST_CASE("UT-13-04: code default < params file < run override, field by field, an explicit 0 counting, each source recorded") {
+    const TestRun fixture("cli-overrides");
+    const fs::path params = fixture.paramsWith(
+        "layered", R"("selection":{"maxDaysPulledForward":7},"m6":{"availabilityOffsetDays":1,"defaultParameter":{"name":"DP","value":"A"}})");
+    const fs::path overrides = fixture.file("overrides.json", R"({"selection":{"maxDaysPulledForward":0},"m6":{"defaultParameter":{"value":"B"}}})");
+    const auto [status, output] = fixture.runWith("layered", params, " --overrides " + shellPath(overrides));
+    requireCliSuccess(status, fixture.log);
+    const json manifest = manifestOf(output);
+    const json& effective = manifest.at("effective_settings");
+    CHECK(effective.at("selection.maxDaysPulledForward") == json({{"value", 0}, {"source", "run-override"}}));
+    CHECK(effective.at("m6.availabilityOffsetDays") == json({{"value", 1}, {"source", "params-file"}}));
+    CHECK(effective.at("m6.stacking.enabled") == json({{"value", false}, {"source", "code-default"}}));
+    CHECK(effective.at("m6.defaultParameter.value") == json({{"value", "B"}, {"source", "run-override"}}));
+    CHECK(manifest.at("configuration_values").at("pull_forward_days") == 0);
+    CHECK(manifest.at("configuration_values").at("overrides_sha256") == ob::m6::sha256Hex(contents(overrides)));
+    CHECK(manifest.at("default_parameter").at("effective_value") == "B");
+    CHECK(manifest.at("default_parameter").at("effective_source") == "run-override");
+    bool overridesHashed = false;
+    for (const auto& entry : manifest.at("inputs")) overridesHashed = overridesHashed || entry.at("sha256") == ob::m6::sha256Hex(contents(overrides));
+    CHECK(overridesHashed);
 
-TEST_CASE("UT-61-12: AP3 effective lookahead" * doctest::skip() *
-          doctest::description("SKIP: blocked - needs decision: A5 interaction of V3 lookahead and the level-loading window")) {}
+    const auto [fileOnly, fileOutput] = fixture.runWith("file-only", params);
+    requireCliSuccess(fileOnly, fixture.log);
+    const json fileManifest = manifestOf(fileOutput);
+    CHECK(fileManifest.at("effective_settings").at("selection.maxDaysPulledForward") == json({{"value", 7}, {"source", "params-file"}}));
+    CHECK(fileManifest.at("default_parameter").at("effective_value") == "A");
+    CHECK(fileManifest.at("default_parameter").at("effective_source") == "params-file");
+
+    int refusal = 0;
+    for (const char* bad : {R"({"trailers":[]})", R"({"m6":{"stacking":5}})", R"([])", R"({"selection":{"maxDaysPulledForward":-1}})",
+                            R"({"m6":{"defaultParameter":{"value":3}}})"}) {
+        CAPTURE(bad);
+        const fs::path badOverrides = fixture.file("bad" + to_string(refusal) + ".json", bad);
+        const auto [code, refused] = fixture.runWith("refused-" + to_string(refusal++), params, " --overrides " + shellPath(badOverrides));
+        CHECK(code == 4);
+        CHECK(contents(fixture.log).find("X_CONFIGURATION_REFUSED") != string::npos);
+        CHECK_FALSE(fs::exists(refused));
+    }
+    const fs::path nameless = fixture.file("nameless.json", R"({"m6":{"defaultParameter":{"value":"B"}}})");
+    CHECK(fixture.runWith("nameless", fixture.params, " --overrides " + shellPath(nameless)).first == 4);
+}
+
+TEST_CASE("UT-61-12: the lookahead stays maxDaysPulledForward 10; a V3Parameter is recorded in the manifest only") {
+    const TestRun fixture("cli-v3-parameter");
+    const fs::path shippedParams = "config/orderBuilderParams.json";
+    const auto [plainStatus, plain] = fixture.runWith("shipped", shippedParams);
+    requireCliSuccess(plainStatus, fixture.log);
+    const fs::path v3 = fixture.file("v3.json", R"({"m6":{"v3Parameter":14}})");
+    const auto [status, output] = fixture.runWith("v3", shippedParams, " --overrides " + shellPath(v3));
+    requireCliSuccess(status, fixture.log);
+    const json manifest = manifestOf(output);
+    CHECK(manifest.at("effective_settings").at("m6.v3Parameter") == json({{"value", 14}, {"source", "run-override"}}));
+    CHECK(manifest.at("effective_settings").at("selection.maxDaysPulledForward") == json({{"value", 10}, {"source", "params-file"}}));
+    CHECK(manifest.at("configuration_values").at("v3_parameter_applied") == false);
+    CHECK(manifest.at("configuration_values").at("pull_forward_days") == 10);
+    CHECK(json::parse(contents(output / "machine.json")).at("configuration").at("pull_forward_days") == 10);
+    CHECK(contents(output / "board.txt") == contents(plain / "board.txt"));
+}
+
+TEST_CASE("UT-63-32: m6.stacking.allowExactInsideHeight is read as a boolean and recorded") {
+    const TestRun fixture("cli-exact-height");
+    const auto [status, output] = fixture.runWith("allowed", fixture.paramsWith("allowed", R"("m6":{"stacking":{"allowExactInsideHeight":true}})"));
+    requireCliSuccess(status, fixture.log);
+    const json manifest = manifestOf(output);
+    CHECK(manifest.at("configuration_values").at("stacking_allow_exact_inside_height") == true);
+    CHECK(manifest.at("effective_settings").at("m6.stacking.allowExactInsideHeight") == json({{"value", true}, {"source", "params-file"}}));
+    const auto [refused, refusedOutput] = fixture.runWith("refused", fixture.paramsWith("refused", R"("m6":{"stacking":{"allowExactInsideHeight":"yes"}})"));
+    CHECK(refused == 4);
+    CHECK(contents(fixture.log).find("allowExactInsideHeight must be a boolean") != string::npos);
+    CHECK_FALSE(fs::exists(refusedOutput));
+}
 
 }  // TEST_SUITE
 

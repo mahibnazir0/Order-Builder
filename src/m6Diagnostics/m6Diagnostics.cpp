@@ -82,6 +82,8 @@ const vector<CodeSpec> registry = {
      "evidence only: requested departure outside the level-loading window", true},
     {MessageCode::X_PALLET_ASSIGNMENT_UNKNOWN, "X_PALLET_ASSIGNMENT_UNKNOWN", error, false, false, true,
      "line quarantined; never re-assigned by divisibility", true},
+    {MessageCode::X_STATUS_NOT_ELIGIBLE, "X_STATUS_NOT_ELIGIBLE", info, false, false, true,
+     "row not planned; ledger reason STATUS_NOT_ELIGIBLE", true},
 };
 
 auto dateKey(const optional<CalendarDate>& date) {

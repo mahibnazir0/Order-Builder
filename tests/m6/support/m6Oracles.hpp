@@ -66,6 +66,21 @@ inline std::vector<RowIdentity> bruteForceRows(const std::vector<PlainItem>& ite
     return rows;
 }
 
+// How many legal rows there are, without listing them: a counting knapsack over the oriented
+// items' across widths, each a distinct item and repeats allowed. ways[s] is the number of
+// multisets summing to exactly s; every row is one multiset with 0 < sum <= width.
+inline long long countRowsWithin(const std::vector<long long>& acrossWidths, long long width) {
+    std::vector<long long> ways(static_cast<std::size_t>(width) + 1, 0);
+    ways[0] = 1;
+    for (const long long across : acrossWidths) {
+        if (across <= 0 || across > width) continue;
+        for (long long sum = across; sum <= width; ++sum) ways[sum] += ways[sum - across];
+    }
+    long long rows = -1;
+    for (const long long count : ways) rows += count;
+    return rows;
+}
+
 // Calendar by walking one day at a time from 2000-01-01 (a Saturday): no closed formula shared with
 // the code under test.
 struct PlainDate {
@@ -180,6 +195,31 @@ inline bool gridPacks(const std::vector<PlainRectangle>& rectangles, long long f
         return false;
     };
     return place(0);
+}
+
+struct PlacedRectangle {
+    std::string id;
+    long long x;
+    long long y;
+    long long xExtent;
+    long long yExtent;
+};
+
+// True when every rectangle lies inside the floor and no two share area, by plain pairwise
+// interval tests; touching edges are allowed.
+inline bool insideAndDisjoint(const std::vector<PlacedRectangle>& placed, long long floorLength, long long floorWidth) {
+    for (std::size_t first = 0; first < placed.size(); ++first) {
+        const PlacedRectangle& a = placed[first];
+        if (a.x < 0 || a.y < 0 || a.xExtent <= 0 || a.yExtent <= 0) return false;
+        if (a.x + a.xExtent > floorLength || a.y + a.yExtent > floorWidth) return false;
+        for (std::size_t second = first + 1; second < placed.size(); ++second) {
+            const PlacedRectangle& b = placed[second];
+            const bool apartAlongX = a.x + a.xExtent <= b.x || b.x + b.xExtent <= a.x;
+            const bool apartAcrossY = a.y + a.yExtent <= b.y || b.y + b.yExtent <= a.y;
+            if (!apartAlongX && !apartAcrossY) return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace m6Oracles

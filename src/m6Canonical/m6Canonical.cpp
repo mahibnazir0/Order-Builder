@@ -1,6 +1,7 @@
 #include "m6Canonical.hpp"
 
 #include "json.hpp"
+#include "m6Diagnostics.hpp"
 
 #include <algorithm>
 #include <array>
@@ -246,6 +247,28 @@ Parsed<CanonicalValue> fromJson(const nlohmann::json& json, const std::string& p
 
 Parsed<CanonicalValue> parseJsonValue(string_view text) {
     using Json = nlohmann::json;
+    // Nesting is counted on the text, outside strings, so a deep input is refused before any
+    // recursion over it.
+    size_t depth = 0;
+    bool inString = false;
+    bool escaped = false;
+    for (const char character : text) {
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (character == '\\') escaped = true;
+            else if (character == '"') inString = false;
+        } else if (character == '"') {
+            inString = true;
+        } else if (character == '[' || character == '{') {
+            if (++depth > maxJsonNestingDepth) {
+                return Parsed<CanonicalValue>::failure("json_depth", to_string(depth),
+                                                       std::string(codeSpec(MessageCode::E_INPUT_SCHEMA).name) +
+                                                           ": JSON nesting deeper than " + to_string(maxJsonNestingDepth) + " levels");
+            }
+        } else if ((character == ']' || character == '}') && depth > 0) {
+            --depth;
+        }
+    }
     vector<set<std::string>> objectKeys;
     optional<std::string> duplicate;
     const auto collectKeys = [&](int, Json::parse_event_t event, Json& value) {

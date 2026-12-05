@@ -484,8 +484,28 @@ TEST_CASE("UT-13-03: a different parameter value gives a different semantic hash
     CHECK(tld.hash() != gma.hash());
 }
 
-TEST_CASE("UT-13-04: override precedence" * doctest::skip() * doctest::description("SKIP: blocked by A1 - precedence not approved")) {
-    FAIL("blocked by A1");
+TEST_CASE("UT-13-04: a run override beats the params-file value, an empty override included, and both are recorded") {
+    const DefaultParameterRecord fileOnly = recordDefaultParameter(DefaultParameterInput{"PALLET_DEFAULT", "TLD", "params-file", nullopt});
+    CHECK(effectiveDefaultParameterValue(fileOnly) == "TLD");
+    CHECK(effectiveDefaultParameterSource(fileOnly) == "params-file");
+    const DefaultParameterRecord overridden = recordDefaultParameter(DefaultParameterInput{"PALLET_DEFAULT", "TLD", "params-file", string("GMA")});
+    CHECK(effectiveDefaultParameterValue(overridden) == "GMA");
+    CHECK(effectiveDefaultParameterSource(overridden) == "run-override");
+    const DefaultParameterRecord emptied = recordDefaultParameter(DefaultParameterInput{"PALLET_DEFAULT", "TLD", "params-file", string()});
+    CHECK(effectiveDefaultParameterValue(emptied).empty());
+    CHECK(effectiveDefaultParameterSource(emptied) == "run-override");
+    const DefaultParameterRecord unknown = recordDefaultParameter(nullopt);
+    CHECK(effectiveDefaultParameterValue(unknown).empty());
+
+    const Outputs outputs = outputsFor(m6Fixtures::holiday7D(), m6Fixtures::config7D(),
+                                       DefaultParameterInput{"PALLET_DEFAULT", "TLD", "params-file", string("GMA")});
+    const string text = outputs.semanticText();
+    CHECK(text.find(R"("effective_source":"run-override","effective_value":"GMA")") != string::npos);
+    CHECK(text.find(R"("precedence_applied":true)") != string::npos);
+    // An unknown parameter keeps its old record: no effective fields, precedence not applied.
+    const string unknownText = outputsFor(m6Fixtures::holiday7D()).semanticText();
+    CHECK(unknownText.find("effective_value") == string::npos);
+    CHECK(unknownText.find(R"("precedence_applied":false)") != string::npos);
 }
 
 TEST_CASE("UT-93-01: the manifest holds every required field") {

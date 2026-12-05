@@ -1,14 +1,21 @@
 // MOD-41 m6RowEnumerator: the full CONV-A legal row list on UFX-PAPER and its edges.
 #include "doctest.h"
+#include "../customerData.hpp"
+#include "json.hpp"
+#include "m6Canonical.hpp"
 #include "m6Fixtures.hpp"
 #include "m6Oracles.hpp"
 #include "m6RowEnumerator.hpp"
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <limits>
+#include <optional>
 #include <random>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -50,6 +57,54 @@ vector<m6Oracles::RowIdentity> identities(const RowList& list) {
 
 OrientedItem oriented(const string& itemId, int orientation, int64_t across, int64_t along) {
     return OrientedItem{itemId, orientation, Hundredths(across), Hundredths(along)};
+}
+
+// Decimal inches to hundredths, rounded up as M6 rounds a footprint (toward use).
+int64_t ceilHundredths(const string& inches) {
+    const size_t point = inches.find('.');
+    const string whole = inches.substr(0, point);
+    const string fraction = point == string::npos ? "" : inches.substr(point + 1);
+    int64_t hundredths = stoll(whole) * 100;
+    for (size_t digit = 0; digit < 2; ++digit) {
+        hundredths += (digit < fraction.size() ? fraction[digit] - '0' : 0) * (digit == 0 ? 10 : 1);
+    }
+    if (fraction.size() > 2 && fraction.find_first_not_of('0', 2) != string::npos) ++hundredths;
+    return hundredths;
+}
+
+// UFX-AUG11 (CONSTRUCTED): the pallet footprints (uom PAL rows of the product master) of every
+// product the 6 Aug demand names, rebuilt from the gitignored August extract and never committed.
+optional<set<pair<string, string>>> augustFootprints() {
+    const filesystem::path root = "tests/importer/august/inputs";
+    ifstream demandFile(root / "Aug6" / "Demand-Aug6.json");
+    ifstream productFile(root / "shared" / "Product-Data.csv");
+    if (!demandFile || !productFile) return nullopt;
+    const nlohmann::json demand = nlohmann::json::parse(demandFile);
+    set<string> demanded;
+    for (const char* block : {"STR", "CTL", "DNM"}) {
+        for (const nlohmann::json& row : demand.at(block)) {
+            if (row.contains("MATNR")) demanded.insert(row.at("MATNR").get<string>());
+        }
+    }
+    const auto split = [](const string& line) {
+        vector<string> cells;
+        stringstream stream(line);
+        for (string cell; getline(stream, cell, ',');) cells.push_back(cell);
+        return cells;
+    };
+    string line;
+    getline(productFile, line);
+    const vector<string> header = split(line);
+    const auto column = [&](const string& name) { return static_cast<size_t>(find(header.begin(), header.end(), name) - header.begin()); };
+    const size_t id = column("id"), length = column("length"), width = column("width"), uom = column("uom");
+    set<pair<string, string>> footprints;
+    while (getline(productFile, line)) {
+        REQUIRE(line.find('"') == string::npos);
+        const vector<string> cells = split(line);
+        if (cells.size() <= max({id, length, width, uom})) continue;
+        if (cells[uom] == "PAL" && demanded.count(cells[id]) == 1) footprints.emplace(cells[length], cells[width]);
+    }
+    return footprints;
 }
 
 }  // namespace
@@ -316,14 +371,50 @@ TEST_CASE("UT-41-24: a 0.01 in item on an INT64_MAX floor yields the 4- and 5-ro
     }
 }
 
-TEST_CASE("UT-41-15: the historical 331-pattern catalogue" * doctest::skip() *
-          doctest::description("SKIP: blocked by A4 - original 331-pattern input not yet recovered")) {
-    FAIL("blocked by A4 - original 331-pattern input not yet recovered");
+TEST_CASE("UT-41-15: the 11 August footprints (CONSTRUCTED) give 328 rows on 100.00 in and 244 on 92.52 in") {
+    // Not the historical 331: that input was never recovered. This list is rebuilt from the
+    // August demand and counted by an independent knapsack as well as the enumerator.
+    const optional<set<pair<string, string>>> footprints = augustFootprints();
+    if (!footprints) {
+        customerData::reportMissing("UT-41-15 needs tests/importer/august/inputs (Aug6 demand, shared product master)");
+        return;
+    }
+    REQUIRE(footprints->size() == 11);
+    string canonical;
+    for (const auto& [length, width] : *footprints) canonical += (canonical.empty() ? "" : ";") + length + "x" + width;
+    CHECK(sha256Hex(canonical) == "3875febdd94b56baba42bfb46067daf5e4381cbc48836a29f4627b1c83118782");
+    vector<OrientedItem> items;
+    vector<long long> acrossWidths;
+    for (const auto& [lengthText, widthText] : *footprints) {
+        const string itemId = "AUG-" + to_string(items.size());
+        const int64_t length = ceilHundredths(lengthText), width = ceilHundredths(widthText);
+        items.push_back(oriented(itemId, 0, width, length));
+        acrossWidths.push_back(width);
+        if (length == width) continue;
+        items.push_back(oriented(itemId, 1, length, width));
+        acrossWidths.push_back(length);
+    }
+    REQUIRE(items.size() == 22);
+    for (const auto& [floorWidth, expected] : {pair<int64_t, size_t>{10000, 328}, pair<int64_t, size_t>{9252, 244}}) {
+        CAPTURE(floorWidth);
+        const RowList list = enumerate(items, Hundredths(floorWidth));
+        CHECK(list.complete);
+        CHECK(list.rows.size() == expected);
+        CHECK(m6Oracles::countRowsWithin(acrossWidths, floorWidth) == static_cast<long long>(expected));
+    }
 }
 
-TEST_CASE("UT-41-16: rows from the full product master" * doctest::skip() *
-          doctest::description("SKIP: blocked by I1 - full product-master revision not yet identified")) {
-    FAIL("blocked by I1 - full product-master revision not yet identified");
+TEST_CASE("UT-41-16: the TLD footprint of a product shaped like 105553001 gives 5 rows on 100.00 in, 4 on 92.52 in") {
+    // 48 x 40 in, the TLD Pallet_Footprint in the November master; synthetic, as in UT-30-11.
+    const vector<OrientedItem> tld = {oriented("TLD", 0, 4000, 4800), oriented("TLD", 1, 4800, 4000)};
+    const RowList wide = enumerate(tld, Hundredths(10000));
+    CHECK(wide.rows.size() == 5);
+    CHECK(m6Oracles::countRowsWithin({4000, 4800}, 10000) == 5);
+    vector<m6Oracles::RowIdentity> produced = identities(wide);
+    sort(produced.begin(), produced.end());
+    CHECK(produced == m6Oracles::bruteForceRows(plain(tld), 10000, 1000));
+    CHECK(enumerate(tld, m6Fixtures::con21Width).rows.size() == 4);
+    CHECK(m6Oracles::countRowsWithin({4000, 4800}, 9252) == 4);
 }
 
 TEST_CASE("m6RowEnumerator: random item sets match the brute force, and complete is exact") {

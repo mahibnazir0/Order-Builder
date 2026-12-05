@@ -11,6 +11,7 @@
 #include "m5Allocation.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <set>
 #include <string>
@@ -37,9 +38,19 @@ enum class MixVerdict { Allowed, SeparateBuildings, DoNotMix, SameSiteNeedsMappi
 MixVerdict canShareTruck(const SegregationGroup& added, const std::vector<SegregationGroup>& onTruck, const SegregationRules& rules,
                          std::size_t mixedTrucksSoFar, bool truckAlreadyMixed);
 
-// M5's building rounding, unchanged (the accepted rule rounds at 50). `percent` is a whole
-// percentage, so no floating-point value is passed in from M6.
-std::map<ob::m5::GroupId, std::size_t> buildingSlotTargets(const std::vector<ob::m5::BuildingEstimate>& estimates, std::size_t reserved,
-                                                           int percent);
+// A building's truck estimate in exact hundredths of a truck (1770 is 17.70 trucks).
+struct BuildingEstimateHundredths {
+    ob::m5::GroupId group;
+    std::int64_t truckHundredths = 0;
+    std::size_t urgencyRank = 0;
+};
+
+// M5's building rounding (the accepted rule rounds at 50), on integers (decided 5 Dec 2026): an
+// estimate rounds up when its hundredths past the whole truck are at least `percent`, a whole
+// percentage, so 17.70 at 70 gives 18. M5 holds the estimate as a long double, where 17.70 is
+// slightly below 17.70 and rounds down; M6 never does. Over the reservation the least urgent
+// building yields first, under it the most urgent gains, as in M5.
+std::map<ob::m5::GroupId, std::size_t> buildingSlotTargets(const std::vector<BuildingEstimateHundredths>& estimates,
+                                                           std::size_t reserved, int percent);
 
 }  // namespace ob::m6

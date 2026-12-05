@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -229,9 +230,42 @@ TEST_CASE("UT-43-16: a set holding a unit without geometry is never Fits") {
     CHECK(result.stopReason == "unit without geometry: MAP");
 }
 
-TEST_CASE("UT-43-17: the historical fat-thin 40-ft case" * doctest::skip() *
-          doctest::description("SKIP: blocked by A4 - original fat-thin fixture not yet recovered")) {
-    FAIL("blocked by A4 - original fat-thin fixture not yet recovered");
+TEST_CASE("UT-43-17: the constructed 21-position case (UFX-CON21, CONSTRUCTED) fits, checked by an independent oracle") {
+    // Stands in for the historical fat-thin case, which was never recovered.
+    const auto plainOf = [](const vector<Placement>& witness) {
+        vector<m6Oracles::PlacedRectangle> placed;
+        for (const Placement& placement : witness) {
+            placed.push_back({placement.unitId, placement.x.count(), placement.y.count(), placement.xExtent.count(), placement.yExtent.count()});
+        }
+        return placed;
+    };
+    const auto everyUnitOnceAsFortyByFortyEight = [](const vector<m6Oracles::PlacedRectangle>& placed) {
+        set<string> ids;
+        for (const m6Oracles::PlacedRectangle& rectangle : placed) {
+            if (!ids.insert(rectangle.id).second) return false;
+            if (min(rectangle.xExtent, rectangle.yExtent) != 4000 || max(rectangle.xExtent, rectangle.yExtent) != 4800) return false;
+        }
+        return ids.size() == 21;
+    };
+    const long long length = m6Fixtures::con21Length.count();
+    const long long width = m6Fixtures::con21Width.count();
+    const vector<m6Oracles::PlacedRectangle> fixture = plainOf(m6Fixtures::con21Witness());
+    CHECK(everyUnitOnceAsFortyByFortyEight(fixture));
+    CHECK(m6Oracles::insideAndDisjoint(fixture, length, width));
+
+    const FloorResult result = check(m6Fixtures::con21Units(), m6Fixtures::con21Length, m6Fixtures::con21Width);
+    REQUIRE(result.verdict == FloorVerdict::Fits);
+    const vector<m6Oracles::PlacedRectangle> found = plainOf(result.witness);
+    CHECK(everyUnitOnceAsFortyByFortyEight(found));
+    CHECK(m6Oracles::insideAndDisjoint(found, length, width));
+
+    // The oracle can refuse: one unit moved 0.01 in onto its neighbour, or a floor 0.01 in too narrow
+    // for the 92.00 in the bands reach.
+    vector<m6Oracles::PlacedRectangle> overlapping = fixture;
+    overlapping[1].x -= 1;
+    CHECK_FALSE(m6Oracles::insideAndDisjoint(overlapping, length, width));
+    CHECK(m6Oracles::insideAndDisjoint(fixture, length, 9200));
+    CHECK_FALSE(m6Oracles::insideAndDisjoint(fixture, length, 9199));
 }
 
 TEST_CASE("UT-43-18: a row catalogue cut short by its budget, with no other stage, is Undecided") {

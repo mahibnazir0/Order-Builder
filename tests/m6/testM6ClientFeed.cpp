@@ -19,6 +19,10 @@ string feedRow(const string& id, const string& qty = "2016", const string& impor
            + importance + ",,2026-11-24T12:00";
 }
 
+string statusRow(const string& id, const string& status, const string& importance = "2") {
+    return id + ",ORD-" + id + ",PTL,105500001,WMS-" + id + ",," + status + ",10,," + importance + ",,2026-11-24T12:00";
+}
+
 string feed(const vector<string>& rows, const string& head = header, const string& lineEnd = "\n") {
     string text = head + lineEnd;
     for (const string& row : rows) text += row + lineEnd;
@@ -97,8 +101,9 @@ TEST_CASE("UT-11-10: AvailableBy is kept as text and no cut-off is decided") {
     CHECK(availabilityCutoff(row)->reason.find("BLOCKED (A1)") == 0);
 }
 
-TEST_CASE("UT-11-11: availability at the departure time" * doctest::skip() * doctest::description("SKIP: blocked by A1 - cut-off rule not approved")) {
-    FAIL("blocked by A1");
+TEST_CASE("UT-11-11: availability at the departure time" * doctest::skip() *
+          doctest::description("SKIP: real feed - AvailableBy time zone and cut-off need the real file (A1); legacy pinned in testM6Cli")) {
+    FAIL("real feed - AvailableBy time zone and cut-off need the real file");
 }
 
 TEST_CASE("UT-11-12: Importance 0 ranks before 2, and 2 before 11") {
@@ -110,8 +115,41 @@ TEST_CASE("UT-11-12: Importance 0 ranks before 2, and 2 before 11") {
     CHECK_FALSE(rankByImportance(parsed(feed({feedRow("1", "10", "-1")})).rows).ok());
 }
 
-TEST_CASE("UT-11-13: Importance and Status mapping" * doctest::skip() * doctest::description("SKIP: blocked by A1 - mapping not approved")) {
-    FAIL("blocked by A1");
+TEST_CASE("UT-11-13: Status \"0\" and blank are eligible by default; any other Status is not planned, reason STATUS_NOT_ELIGIBLE") {
+    CHECK(defaultEligibleStatuses() == vector<string>{"0", ""});
+    const FeedParse result = parsed(feed({statusRow("1", "0", "11"), statusRow("2", ""), statusRow("3", "7", "0"), statusRow("4", "00"),
+                                          statusRow("5", "0", "0")}));
+    REQUIRE(result.rows.size() == 5);
+    const StatusScreen screen = screenByStatus(result.rows);
+    REQUIRE(screen.eligible.size() == 3);
+    CHECK(*screen.eligible[0].cells.at("ID") == "1");
+    CHECK(*screen.eligible[1].cells.at("ID") == "2");
+    CHECK(*screen.eligible[2].cells.at("ID") == "5");
+    REQUIRE(screen.excluded.size() == 2);
+    CHECK(screen.excluded[0].id == "3");
+    CHECK(screen.excluded[0].status == "7");
+    CHECK(screen.excluded[0].line == 3);
+    CHECK(screen.excluded[1].status == "00");
+    for (const StatusExclusion& exclusion : screen.excluded) CHECK(exclusion.reason == "STATUS_NOT_ELIGIBLE");
+    REQUIRE(screen.messages.size() == 2);
+    CHECK(screen.messages[0].code == MessageCode::X_STATUS_NOT_ELIGIBLE);
+    CHECK(screen.messages[0].sourceRows == vector<string>{"line-3"});
+    CHECK(screen.messages[0].evidence.at("ledger_reason") == "STATUS_NOT_ELIGIBLE");
+    CHECK(screen.messages[0].evidence.at("status") == "7");
+    // Importance ranks only what is eligible; the excluded Importance 0 row does not rank first.
+    CHECK(*rankByImportance(screen.eligible).value == vector<size_t>{2, 1, 0});
+}
+
+TEST_CASE("UT-11-13: m6.eligibleStatuses replaces the default list") {
+    const FeedParse result = parsed(feed({statusRow("1", "0"), statusRow("2", ""), statusRow("3", "7")}));
+    const StatusScreen zeroOnly = screenByStatus(result.rows, {"0"});
+    CHECK(zeroOnly.eligible.size() == 1);
+    CHECK(zeroOnly.excluded.size() == 2);
+    CHECK(zeroOnly.excluded[0].status.empty());
+    const StatusScreen withSeven = screenByStatus(result.rows, {"0", "", "7"});
+    CHECK(withSeven.eligible.size() == 3);
+    CHECK(withSeven.excluded.empty());
+    CHECK(withSeven.messages.empty());
 }
 
 TEST_CASE("UT-11-14: two identical rows with one ID are E_INPUT_DUPLICATE_ROW, both listed, neither kept") {
@@ -146,11 +184,11 @@ TEST_CASE("UT-11-18: a byte-order mark and CRLF line endings give the same rows"
     for (size_t index = 0; index < plain.rows.size(); ++index) CHECK(windows.rows[index].cells == plain.rows[index].cells);
 }
 
-TEST_CASE("UT-11-19: the real file" * doctest::skip() * doctest::description("SKIP: blocked by A1 - raw file and data dictionary not received")) {
-    FAIL("blocked by A1");
+TEST_CASE("UT-11-19: the real file" * doctest::skip() * doctest::description("SKIP: real feed - raw file and data dictionary not received (A1)")) {
+    FAIL("real feed - raw file and data dictionary not received");
 }
 
-TEST_CASE("UT-11-20: an unmapped nonzero Status is kept as given and neither excludes nor reranks the row") {
+TEST_CASE("UT-11-20: the parser keeps a nonzero Status as given; only the Status screen excludes the row") {
     string status7 = feedRow("2", "10", "2");
     status7.replace(status7.find(",0,10,"), 6, ",7,10,");
     const FeedParse zero = parsed(feed({feedRow("1", "10", "11"), feedRow("2", "10", "2")}));
@@ -160,6 +198,10 @@ TEST_CASE("UT-11-20: an unmapped nonzero Status is kept as given and neither exc
     CHECK(*zero.rows[1].cells.at("Status") == "0");
     CHECK(seven.quarantinedLines.empty());
     CHECK(*rankByImportance(seven.rows).value == *rankByImportance(zero.rows).value);
+    CHECK(screenByStatus(zero.rows).excluded.empty());
+    const StatusScreen screened = screenByStatus(seven.rows);
+    REQUIRE(screened.excluded.size() == 1);
+    CHECK(screened.excluded[0].id == "2");
 }
 
 TEST_CASE("m6ClientFeed: a malformed Qty or short row is quarantined, not guessed") {

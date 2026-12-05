@@ -6,6 +6,8 @@
 // stack exactly at the ceiling; M6 does not, and reports that difference without changing M2. A
 // stack exactly at the limit is E_HEIGHT_AT_LIMIT_UNRESOLVED and never admissible: it is split
 // into single positions where the floor has room, and its units are reported not held otherwise.
+// m6.stacking.allowExactInsideHeight (default false) admits a stack exactly at the inside height,
+// as M2 does; a stack above it is always refused.
 // Every check is on integers: hundredths of an inch and of a pound.
 // ============================================================================
 
@@ -39,6 +41,7 @@ struct StackRules {
     std::vector<Hundredths> criSafeLimit;  // index = CRI, 0.01 lb, rounded toward the smaller limit
     bool blankCriIsStackable = false;
     std::set<std::pair<std::string, std::string>> doNotMix;  // segregation keys that never share a stack
+    bool allowExactInsideHeight = false;
 };
 
 enum class StackRefusal { None, AboveHeight, HeightAtLimit, CriExceeded, BlankCri, DoNotMix, OrientationNotAllowed, UnitLimitExceeded };

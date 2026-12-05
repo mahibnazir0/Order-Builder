@@ -158,7 +158,8 @@ private:
         const StackingConfig& stacking = request_.stacking;
         if (!stacking.enabled) return nullopt;
         const PlanUnit& unit = request_.units[index];
-        const StackRules rules{slot.profile.insideHeight, stacking.criSafeLimit, stacking.blankCriIsStackable, {}};
+        const StackRules rules{slot.profile.insideHeight, stacking.criSafeLimit, stacking.blankCriIsStackable, {},
+                               stacking.allowExactInsideHeight};
         optional<size_t> best;
         Hundredths bestHeight(0);
         for (size_t position = 0; position < truck.positions.size(); ++position) {
@@ -300,10 +301,12 @@ pair<uint64_t, uint64_t> wideProduct(int64_t left, int64_t right) {
 }  // namespace
 
 bool betterPlan(const LaneDateRequest& request, const LaneDatePlan& left, const LaneDatePlan& right) {
-    const PlanChoiceKey a = planKey(request, left);
-    const PlanChoiceKey b = planKey(request, right);
+    return betterKey(request.binding, planKey(request, left), planKey(request, right));
+}
+
+bool betterKey(BindingMeasure binding, const PlanChoiceKey& a, const PlanChoiceKey& b) {
     if (a.shippedByClass != b.shippedByClass) return a.shippedByClass > b.shippedByClass;
-    const bool byWeight = request.binding == BindingMeasure::Weight;
+    const bool byWeight = binding == BindingMeasure::Weight;
     const bool inRange = byWeight ? a.weightInRange && b.weightInRange : a.cubeInRange && b.cubeInRange;
     if (inRange) {
         const int64_t amountA = a.loadedTrucks == 0 ? 0 : (byWeight ? a.shippedWeightHundredths : a.shippedCube);

@@ -10,6 +10,7 @@
 
 #include "m6Units.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -56,8 +57,14 @@ private:
 // Refuses text that is not valid UTF-8.
 Parsed<std::string> canonicalJson(const CanonicalValue& value);
 
+// The deepest nesting of arrays and objects parseJsonValue accepts (decided 5 Dec 2026): 64 levels,
+// so "[0]" is one level and 64 nested arrays are accepted, 65 are not.
+inline constexpr std::size_t maxJsonNestingDepth = 64;
+
 // Reads JSON text into a canonical value. Refuses any number with a fraction or exponent (a float),
-// integers outside int64, and malformed JSON. JSON arrays are read as ordered arrays.
+// integers outside int64, and malformed JSON. JSON arrays are read as ordered arrays. Text nested
+// deeper than maxJsonNestingDepth is refused before it is parsed, with field "json_depth", the
+// first level over the limit as text and a reason starting "E_INPUT_SCHEMA:".
 Parsed<CanonicalValue> parseJsonValue(std::string_view text);
 
 std::string sha256Hex(std::string_view bytes);

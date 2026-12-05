@@ -240,22 +240,68 @@ TEST_CASE("UT-82-04: a stack exactly at the inside height never reaches a projec
                             Hundredths(4800), Hundredths(4000), Hundredths(5500), Hundredths(20000), Hundredths(1000), 1};
     HandlingUnitRecord top = unit;
     top.huId = "B";
-    const StackRules rules{Hundredths(11000), vector<Hundredths>(11, Hundredths(500000)), false, {}};
+    const StackRules rules{Hundredths(11000), vector<Hundredths>(11, Hundredths(500000)), false, {}, false};
     const RebuildResult rebuilt = rebuildStacks({{{unit, 5, Hundredths(0), true, false, "S1"}, {top, 5, Hundredths(0), true, false, "S1"}}}, rules, 0, "L1", m6Fixtures::day7D);
     CHECK(rebuilt.positions.empty());
     CHECK(rebuilt.notHeld.size() == 2);
 }
 
-TEST_CASE("UT-82-05: ordered fleet sequence passed unchanged" * doctest::skip() * doctest::description("SKIP: conditional on C1 - ordered fleet not approved")) {
-    FAIL("conditional on C1");
+TEST_CASE("UT-82-05: trucks take a lane-date's slots in booking order and the projection passes that order unchanged") {
+    // 200 CS of 10 CS unit loads is 20 unit loads: two full trucks on three booked slots.
+    RunInputs inputs{{PlanSource{"R1", "L1", "CS", cases("200"), m6Fixtures::day7D, m6Fixtures::day7D, m6Fixtures::model7D(), {"G1", "B1", "SITE-1"}, false, {}}},
+                     {},
+                     "synthetic"};
+    for (const int64_t position : {0, 1, 2}) {
+        const Slot slot{"S" + to_string(position), "L1", m6Fixtures::day7D, position, "53F", false, 0};
+        inputs.slots.push_back(PlannedSlot{slot, m6Fixtures::profile7D(), capabilityFingerprint(m6Fixtures::profile7D())});
+    }
+    Parsed<RunResult> parsed = runPlan(inputs, m6Fixtures::config7D());
+    REQUIRE(parsed.ok());
+    const RunResult& run = *parsed.value;
+    REQUIRE(run.laneDates.size() == 1);
+    const vector<CandidateKey>& candidates = run.laneDates[0].candidates;
+    REQUIRE(candidates.size() == 2);
+    for (size_t index = 0; index < candidates.size(); ++index) {
+        const CandidateContent& content = run.store.find(candidates[index])->content();
+        CHECK(content.slot.slotId == "S" + to_string(index));
+        CHECK(content.slot.slotPosition == static_cast<int64_t>(index));
+        const nlohmann::json projected = nlohmann::json::parse(*projectForT3(run.store, candidates[index]).json);
+        CHECK(projected.at("slot").at("slot_id") == "S" + to_string(index));
+        CHECK(projected.at("slot").at("slot_position") == index);
+        CHECK(projected.at("slot").at("sequence_ordinal").is_null());
+    }
 }
 
-TEST_CASE("UT-82-06: projection against the real T3 schema" * doctest::skip() * doctest::description("SKIP: blocked by I2 - field mapping to T3/P3 not done")) {
-    FAIL("blocked by I2");
+TEST_CASE("UT-82-06: projection against the real T3 schema" * doctest::skip() * doctest::description("SKIP: M7: LoadPlan interface")) {
+    FAIL("M7: LoadPlan interface");
 }
 
-TEST_CASE("UT-82-07: part pallet with real tare" * doctest::skip() * doctest::description("SKIP: blocked by A3, I2 - real loaded form and mapping")) {
-    FAIL("blocked by A3, I2");
+TEST_CASE("UT-82-07: a part pallet reaches the projection on its own full deck, with the full tare and footprint") {
+    // 250 CS at 100 per unit load, 2 lb per case and a 10 lb deck: the 50 CS part pallet weighs 110 lb.
+    const UnitLoadModel model{true, 100, Hundredths(200), Hundredths(1000), "TLD", Hundredths(4800), Hundredths(4000), Hundredths(5000)};
+    RunInputs inputs{{PlanSource{"R1", "L1", "CS", cases("250"), m6Fixtures::day7D, m6Fixtures::day7D, model, {"G1", "B1", "SITE-1"}, false, {}}},
+                     {m6Fixtures::slot7D("L1", 0)},
+                     "synthetic"};
+    Parsed<RunResult> parsed = runPlan(inputs, m6Fixtures::config7D());
+    REQUIRE(parsed.ok());
+    const RunResult& run = *parsed.value;
+    REQUIRE(run.laneDates.size() == 1);
+    REQUIRE(run.laneDates[0].candidates.size() == 1);
+    const nlohmann::json projected = nlohmann::json::parse(*projectForT3(run.store, run.laneDates[0].candidates[0]).json);
+    REQUIRE(projected.at("handling_units").size() == 3);
+    size_t partials = 0;
+    for (const nlohmann::json& unit : projected.at("handling_units")) {
+        CHECK(unit.at("tare_hundredths_lb") == 1000);
+        CHECK(unit.at("deck_count") == 1);
+        CHECK(unit.at("effective_footprint_hundredths_in") == nlohmann::json::array({4800, 4000}));
+        if (unit.at("cargo_form") != "PARTIAL_UNIT_LOAD_ON_DECK") continue;
+        ++partials;
+        REQUIRE(unit.at("constituents").size() == 1);
+        CHECK(unit.at("constituents").at(0).at("qty_native") == "50");
+        CHECK(unit.at("gross_hundredths_lb") == 11000);
+        CHECK(unit.at("height_hundredths_in") == 5000);
+    }
+    CHECK(partials == 1);
 }
 
 TEST_CASE("m6T3Projection: a stale or unknown candidate is not projected") {

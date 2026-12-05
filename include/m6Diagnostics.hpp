@@ -59,6 +59,7 @@ enum class MessageCode {
     X_KNOWN_M5_DIFFERENCE,
     X_OUTSIDE_LEVEL_LOAD_WINDOW,
     X_PALLET_ASSIGNMENT_UNKNOWN,
+    X_STATUS_NOT_ELIGIBLE,
 };
 
 enum class Severity { Error, Warning, Info };

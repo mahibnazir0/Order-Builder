@@ -164,6 +164,30 @@ Parsed<FeedParse> parseClientFeed(string_view text, const string& declaredVersio
     return Parsed<FeedParse>::success(std::move(parse));
 }
 
+const vector<string>& defaultEligibleStatuses() {
+    static const vector<string> statuses = {"0", ""};
+    return statuses;
+}
+
+StatusScreen screenByStatus(vector<FeedRow> rows, const vector<string>& eligibleStatuses) {
+    const set<string> eligible(eligibleStatuses.begin(), eligibleStatuses.end());
+    StatusScreen screen;
+    for (FeedRow& row : rows) {
+        const auto status = row.cells.find("Status");
+        const string value = status == row.cells.end() || !status->second ? string() : *status->second;
+        if (eligible.count(value) > 0) {
+            screen.eligible.push_back(std::move(row));
+            continue;
+        }
+        const auto id = row.cells.find("ID");
+        const string rowId = id == row.cells.end() || !id->second ? string() : *id->second;
+        screen.excluded.push_back(StatusExclusion{row.line, rowId, value, statusNotEligibleReason});
+        screen.messages.push_back(Message{MessageCode::X_STATUS_NOT_ELIGIBLE, "", nullopt, {"line-" + to_string(row.line)},
+                                          {{"id", rowId}, {"status", value}, {"ledger_reason", statusNotEligibleReason}}});
+    }
+    return screen;
+}
+
 Parsed<string> decisionValue(const FeedRow& row, const string& column, const FeedSchema& schema) {
     const FeedColumn* spec = columnNamed(schema, column);
     if (spec == nullptr) return Parsed<string>::failure("column", column, "not in the schema");

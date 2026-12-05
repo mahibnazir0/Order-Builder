@@ -56,7 +56,7 @@ struct SlotResult {
     std::vector<BookingDisposition> bookings;  // one per booking row, in file order
     std::vector<Message> messages;
     std::optional<CtlWindow> ctlWindow;  // evidence; empty when the CTL calendar is invalid
-    std::string ctlDefect;               // why it is invalid (UT-21-18: the run disposition is open)
+    std::string ctlDefect;               // why it is invalid; the run still keeps every valid booking (UT-21-18)
     std::optional<ob::ReservationBook> m5Book;  // M5's own book, for the known-difference report
 };
 
